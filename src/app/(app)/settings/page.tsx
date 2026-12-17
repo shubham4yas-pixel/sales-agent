@@ -15,6 +15,10 @@ export const metadata: Metadata = {
 
 async function SettingsContent() {
   const context = await getAppContext();
+  if (!context.access.ok || context.schemaError) {
+    return null;
+  }
+
   const runtime = getSalesAgentRuntimeSummary();
   const weights = context.globalSettings.scoringWeights;
   const totalWeight = sumScoringWeights(weights);

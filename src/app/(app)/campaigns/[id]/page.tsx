@@ -15,11 +15,13 @@ async function CampaignDetailContent({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  const context = await getAppContext();
+  if (!context.access.ok || context.schemaError) {
+    return null;
+  }
+
   const { id } = await params;
-  const [context, detail] = await Promise.all([
-    getAppContext(),
-    getCampaignDetail(id),
-  ]);
+  const detail = await getCampaignDetail(id);
 
   if (!detail.campaign) {
     notFound();

@@ -64,9 +64,12 @@ export async function performCreateCampaign(
   });
 
   if (error || !data) {
+    if (error) {
+      console.error("[actions/campaigns] Create failed:", error);
+    }
     return {
       ok: false,
-      message: error ?? "Unable to create campaign.",
+      message: "Unable to create campaign. Please try again.",
     };
   }
 
@@ -171,9 +174,12 @@ export async function updateCampaignAction(
     .single();
 
   if (error || !data) {
+    if (error) {
+      console.error("[actions/campaigns] Update failed:", error.message);
+    }
     return {
       ok: false,
-      message: error?.message ?? "Unable to save campaign changes.",
+      message: "Unable to save campaign changes. Please try again.",
     };
   }
 
@@ -217,9 +223,12 @@ export async function updateCampaignStatusAction(
     .maybeSingle();
 
   if (error || !data) {
+    if (error) {
+      console.error("[actions/campaigns] Status update failed:", error.message);
+    }
     return {
       ok: false,
-      message: error?.message ?? "Unable to update campaign status.",
+      message: "Unable to update campaign status. Please try again.",
     };
   }
 

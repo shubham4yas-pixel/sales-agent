@@ -7,6 +7,7 @@ const { validateCampaignInput } = await import("@/lib/data/campaigns");
 const { performSwitchActiveBusiness, performSwitchActiveCampaign } =
   await import("@/app/actions/context");
 const { performCreateCampaign } = await import("@/app/actions/campaigns");
+const { performCreateBusiness } = await import("@/app/actions/businesses");
 
 const BIZ_CLIENTWEB = "11111111-1111-4111-8111-111111111111";
 const BIZ_AGENCY = "22222222-2222-4222-8222-222222222222";
@@ -130,4 +131,47 @@ test("performCreateCampaign requires an existing business profile and valid payl
     name: "Q1 Campaign",
   });
   assert.equal(invalidCamp.ok, false);
+});
+
+test("Business and campaign mutations sanitize raw database errors and enforce input bounds", async () => {
+  const dbLeakAttempt = await performCreateBusiness(
+    { name: "ClientWeb" },
+    {
+      verifyAdmin: async () => ({ ok: true, userId: "admin-1", message: "ok" }),
+      insertBusiness: async () => ({
+        data: null,
+        error: 'duplicate key value violates unique constraint "sales_businesses_slug_key"',
+      }),
+    },
+  );
+  assert.equal(dbLeakAttempt.ok, false);
+  assert.equal(dbLeakAttempt.message, "Unable to create business profile. Please try again.");
+  assert.equal(dbLeakAttempt.message.includes("sales_businesses_slug_key"), false);
+
+  const oversizedText = "x".repeat(4001);
+  const longBiz = validateBusinessInput({
+    name: "Valid Business",
+    description: oversizedText,
+  });
+  assert.equal(longBiz.ok, false);
+
+  const tooManyCaps = validateBusinessInput({
+    name: "Valid Business",
+    verified_capabilities: Array.from({ length: 51 }, (_, i) => `Cap ${i}`),
+  });
+  assert.equal(tooManyCaps.ok, false);
+
+  const longCamp = validateCampaignInput({
+    business_id: BIZ_CLIENTWEB,
+    name: "Valid Campaign",
+    objective: oversizedText,
+  });
+  assert.equal(longCamp.ok, false);
+
+  const tooManyKeywords = validateCampaignInput({
+    business_id: BIZ_CLIENTWEB,
+    name: "Valid Campaign",
+    search_keywords: Array.from({ length: 51 }, (_, i) => `kw-${i}`),
+  });
+  assert.equal(tooManyKeywords.ok, false);
 });

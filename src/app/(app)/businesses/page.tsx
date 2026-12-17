@@ -10,6 +10,10 @@ export const metadata: Metadata = {
 
 async function BusinessesContent() {
   const context = await getAppContext();
+  if (!context.access.ok || context.schemaError) {
+    return null;
+  }
+
   return (
     <BusinessesClient
       businesses={context.businesses}

@@ -1,3 +1,7 @@
+import {
+  verifySalesAgentAdminAccess,
+  type AdminAccessCheckResult,
+} from "@/lib/auth/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type {
   SalesBusinessRecord,
@@ -10,6 +14,12 @@ export const VALID_BUSINESS_STATUSES: ReadonlySet<SalesBusinessStatus> =
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export const MAX_BUSINESS_SHORT_TEXT = 160;
+export const MAX_BUSINESS_URL_LENGTH = 500;
+export const MAX_BUSINESS_LONG_TEXT = 4000;
+export const MAX_BUSINESS_LIST_ITEMS = 50;
+export const MAX_BUSINESS_ITEM_LENGTH = 160;
 
 export interface BusinessInputPayload {
   name: string;
@@ -100,6 +110,12 @@ export function validateBusinessInput(
 
   const websiteRaw =
     typeof raw.website_url === "string" ? raw.website_url.trim() : "";
+  if (websiteRaw.length > MAX_BUSINESS_URL_LENGTH) {
+    return {
+      ok: false,
+      message: `Website URL must be ${MAX_BUSINESS_URL_LENGTH} characters or fewer.`,
+    };
+  }
   const websiteUrl = sanitizeOptionalWebsiteUrl(websiteRaw);
   if (websiteRaw.length > 0 && !websiteUrl) {
     return {
@@ -116,7 +132,57 @@ export function validateBusinessInput(
     return { ok: false, message: "Invalid business profile status." };
   }
 
+  const industry = typeof raw.industry === "string" ? raw.industry.trim() : "";
+  if (industry.length > MAX_BUSINESS_SHORT_TEXT) {
+    return {
+      ok: false,
+      message: `Industry must be ${MAX_BUSINESS_SHORT_TEXT} characters or fewer.`,
+    };
+  }
+
+  const boundedTextFields = [
+    ["Description", raw.description],
+    ["Products & services", raw.products_services],
+    ["Target customers", raw.target_customers],
+    ["Value propositions", raw.value_propositions],
+    ["Pricing summary", raw.pricing_summary],
+    ["Unique selling points", raw.unique_selling_points],
+    ["Positioning", raw.positioning],
+    ["Ideal customer profile", raw.ideal_customer_profile],
+    ["Sales instructions", raw.sales_instructions],
+  ] as const;
+
+  for (const [label, value] of boundedTextFields) {
+    if (typeof value === "string" && value.trim().length > MAX_BUSINESS_LONG_TEXT) {
+      return {
+        ok: false,
+        message: `${label} must be ${MAX_BUSINESS_LONG_TEXT} characters or fewer.`,
+      };
+    }
+  }
+
   const supportedCountries = parseLineOrCommaList(raw.supported_countries);
+  const targetIndustries = parseLineOrCommaList(raw.target_industries);
+  const verifiedCapabilities = parseLineList(raw.verified_capabilities);
+
+  for (const [label, items] of [
+    ["Supported countries", supportedCountries],
+    ["Target industries", targetIndustries],
+    ["Verified capabilities", verifiedCapabilities],
+  ] as const) {
+    if (items.length > MAX_BUSINESS_LIST_ITEMS) {
+      return {
+        ok: false,
+        message: `${label} can include at most ${MAX_BUSINESS_LIST_ITEMS} items.`,
+      };
+    }
+    if (items.some((item) => item.length > MAX_BUSINESS_ITEM_LENGTH)) {
+      return {
+        ok: false,
+        message: `Each entry in ${label.toLowerCase()} must be ${MAX_BUSINESS_ITEM_LENGTH} characters or fewer.`,
+      };
+    }
+  }
 
   return {
     ok: true,
@@ -125,7 +191,7 @@ export function validateBusinessInput(
       description:
         typeof raw.description === "string" ? raw.description.trim() : "",
       website_url: websiteUrl,
-      industry: typeof raw.industry === "string" ? raw.industry.trim() : "",
+      industry,
       products_services:
         typeof raw.products_services === "string"
           ? raw.products_services.trim()
@@ -150,7 +216,7 @@ export function validateBusinessInput(
         typeof raw.positioning === "string" ? raw.positioning.trim() : "",
       supported_countries:
         supportedCountries.length > 0 ? supportedCountries : ["India"],
-      target_industries: parseLineOrCommaList(raw.target_industries),
+      target_industries: targetIndustries,
       ideal_customer_profile:
         typeof raw.ideal_customer_profile === "string"
           ? raw.ideal_customer_profile.trim()
@@ -159,19 +225,40 @@ export function validateBusinessInput(
         typeof raw.sales_instructions === "string"
           ? raw.sales_instructions.trim()
           : "",
-      verified_capabilities: parseLineList(raw.verified_capabilities),
+      verified_capabilities: verifiedCapabilities,
       status: rawStatus,
     },
   };
 }
 
-export async function getBusinessDetail(businessId: string): Promise<{
+export async function getBusinessDetail(
+  businessId: string,
+  deps?: {
+    verifyAdmin?: () => Promise<AdminAccessCheckResult>;
+    fetchDetail?: (
+      id: string,
+    ) => Promise<{
+      business: SalesBusinessRecord | null;
+      campaigns: SalesCampaignRecord[];
+      error: string | null;
+    }>;
+  },
+): Promise<{
   business: SalesBusinessRecord | null;
   campaigns: SalesCampaignRecord[];
   error: string | null;
 }> {
+  const access = await (deps?.verifyAdmin ?? verifySalesAgentAdminAccess)();
+  if (!access.ok) {
+    return { business: null, campaigns: [], error: access.message };
+  }
+
   if (!UUID_REGEX.test(businessId)) {
     return { business: null, campaigns: [], error: "Invalid business ID." };
+  }
+
+  if (deps?.fetchDetail) {
+    return deps.fetchDetail(businessId);
   }
 
   const supabase = await createServerSupabaseClient();
@@ -189,6 +276,10 @@ export async function getBusinessDetail(businessId: string): Promise<{
   ]);
 
   if (businessRes.error || campaignsRes.error) {
+    console.error(
+      "[data/businesses] Failed to load business detail:",
+      businessRes.error?.message ?? campaignsRes.error?.message,
+    );
     return {
       business: null,
       campaigns: [],

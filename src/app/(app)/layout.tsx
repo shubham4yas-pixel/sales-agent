@@ -5,7 +5,12 @@ import { getAppContext } from "@/lib/data/context";
 
 async function AuthenticatedAppLoader({ children }: { children: ReactNode }) {
   const context = await getAppContext();
-  return <AppShell context={context}>{children}</AppShell>;
+  const authorized = context.access.ok && !context.schemaError;
+  return (
+    <AppShell context={context}>
+      {authorized ? children : null}
+    </AppShell>
+  );
 }
 
 export default function AppGroupLayout({

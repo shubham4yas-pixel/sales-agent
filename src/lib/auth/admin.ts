@@ -178,8 +178,7 @@ export async function verifySalesAgentAdminAccess(
   if (
     dbCheck.errorCode === "PGRST202" ||
     dbCheck.errorCode === "42883" ||
-    dbCheck.errorCode === "42P01" ||
-    dbCheck.errorMessage?.includes("is_sales_admin")
+    dbCheck.errorCode === "42P01"
   ) {
     return {
       ok: false,

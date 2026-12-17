@@ -158,6 +158,7 @@ export const getAppContext = cache(async (): Promise<LoadedAppContext> => {
     businessesRes.error ?? campaignsRes.error ?? settingsRes.error;
 
   if (queryError) {
+    console.error("[data/context] Context query failed:", queryError.message);
     return {
       access,
       adminUser: access.user,

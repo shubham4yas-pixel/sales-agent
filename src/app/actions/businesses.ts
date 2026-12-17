@@ -46,7 +46,7 @@ export async function performCreateBusiness(
     return { ok: false, message: parsed.message };
   }
 
-  const uniqueSuffix = Math.random().toString(36).slice(2, 6);
+  const uniqueSuffix = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
   const slug = `${slugifyBusinessName(parsed.data.name)}-${uniqueSuffix}`;
 
   const { data, error } = await deps.insertBusiness({
@@ -56,9 +56,12 @@ export async function performCreateBusiness(
   });
 
   if (error || !data) {
+    if (error) {
+      console.error("[actions/businesses] Create failed:", error);
+    }
     return {
       ok: false,
-      message: error ?? "Unable to create business profile.",
+      message: "Unable to create business profile. Please try again.",
     };
   }
 
@@ -141,9 +144,14 @@ export async function updateBusinessAction(
     .maybeSingle();
 
   if (error || !data) {
+    if (error) {
+      console.error("[actions/businesses] Update failed:", error.message);
+    }
     return {
       ok: false,
-      message: error?.message ?? "Business profile not found.",
+      message: error
+        ? "Unable to save business profile. Please try again."
+        : "Business profile not found.",
     };
   }
 
@@ -187,9 +195,12 @@ export async function updateBusinessStatusAction(
     .maybeSingle();
 
   if (error || !data) {
+    if (error) {
+      console.error("[actions/businesses] Status update failed:", error.message);
+    }
     return {
       ok: false,
-      message: error?.message ?? "Unable to update business status.",
+      message: "Unable to update business status. Please try again.",
     };
   }
 

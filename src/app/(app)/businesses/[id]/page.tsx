@@ -15,11 +15,13 @@ async function BusinessDetailContent({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  const context = await getAppContext();
+  if (!context.access.ok || context.schemaError) {
+    return null;
+  }
+
   const { id } = await params;
-  const [context, detail] = await Promise.all([
-    getAppContext(),
-    getBusinessDetail(id),
-  ]);
+  const detail = await getBusinessDetail(id);
 
   if (!detail.business) {
     notFound();

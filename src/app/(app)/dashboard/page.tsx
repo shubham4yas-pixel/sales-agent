@@ -23,6 +23,10 @@ export const metadata: Metadata = {
 
 async function DashboardContent() {
   const context = await getAppContext();
+  if (!context.access.ok || context.schemaError) {
+    return null;
+  }
+
   const runtime = getSalesAgentRuntimeSummary();
 
   const activeBusinessesCount = context.businesses.filter(

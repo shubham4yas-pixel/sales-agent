@@ -33,13 +33,19 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.set_sales_updated_at() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_sales_updated_at() TO authenticated, service_role;
+
 -- -----------------------------------------------------------------------------
 -- 1. Standalone Administrator Allowlist (`service_role` only)
 -- -----------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS public.sales_admins (
-  user_id uuid PRIMARY KEY,
-  email text NOT NULL UNIQUE,
+  user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email text NOT NULL UNIQUE
+    CONSTRAINT chk_sales_admins_email_lowercase CHECK (
+      email = lower(trim(email)) AND length(email) > 3
+    ),
   display_name text,
   role text NOT NULL DEFAULT 'admin'
     CHECK (role IN ('owner', 'admin')),
@@ -246,8 +252,14 @@ CREATE TABLE IF NOT EXISTS public.sales_prospects (
     FOREIGN KEY (possible_duplicate_of, duplicate_business_id)
     REFERENCES public.sales_prospects(id, business_id)
     ON DELETE SET NULL,
-  CONSTRAINT chk_sales_prospects_duplicate_business
-    CHECK (duplicate_business_id IS NULL OR duplicate_business_id = business_id)
+  CONSTRAINT chk_sales_prospects_duplicate_business CHECK (
+    (possible_duplicate_of IS NULL AND duplicate_business_id IS NULL) OR
+    (
+      possible_duplicate_of IS NOT NULL
+      AND duplicate_business_id = business_id
+      AND possible_duplicate_of <> id
+    )
+  )
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_prospects_business_domain

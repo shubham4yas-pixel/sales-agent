@@ -54,6 +54,35 @@ test("Standalone SQL migration defines multi-business schema, composite FKs, and
   assert.ok(sql.includes("FOREIGN KEY (prospect_id, business_id)"));
   assert.ok(sql.includes("USING (public.is_sales_admin())"));
   assert.ok(sql.includes("REVOKE ALL ON TABLE public.sales_admins FROM PUBLIC, anon, authenticated"));
+  assert.ok(sql.includes("REVOKE ALL ON FUNCTION public.set_sales_updated_at() FROM PUBLIC, anon"));
+  assert.ok(sql.includes("REFERENCES auth.users(id) ON DELETE CASCADE"));
+  assert.ok(sql.includes("CONSTRAINT chk_sales_admins_email_lowercase"));
+  assert.ok(sql.includes("(possible_duplicate_of IS NULL AND duplicate_business_id IS NULL) OR"));
+  assert.ok(sql.includes("AND possible_duplicate_of <> id"));
+});
+
+test("App layout and every authenticated page gate rendering on access.ok before loading metadata or details", () => {
+  const layoutSrc = fs.readFileSync(
+    path.join(projectRoot, "src/app/(app)/layout.tsx"),
+    "utf8",
+  );
+  assert.ok(layoutSrc.includes("context.access.ok && !context.schemaError"));
+  assert.ok(layoutSrc.includes("authorized ? children : null"));
+
+  for (const relPath of [
+    "src/app/(app)/dashboard/page.tsx",
+    "src/app/(app)/businesses/page.tsx",
+    "src/app/(app)/businesses/[id]/page.tsx",
+    "src/app/(app)/campaigns/page.tsx",
+    "src/app/(app)/campaigns/[id]/page.tsx",
+    "src/app/(app)/settings/page.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(projectRoot, relPath), "utf8");
+    assert.ok(
+      src.includes("if (!context.access.ok || context.schemaError)"),
+      `Missing fail-closed gate in ${relPath}`,
+    );
+  }
 });
 
 test("Standalone codebase has zero dependencies on ClientWeb auth, database functions, or branding", () => {

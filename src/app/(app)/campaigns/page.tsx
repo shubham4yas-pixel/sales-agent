@@ -13,7 +13,12 @@ async function CampaignsContent({
 }: {
   searchParams: Promise<{ businessId?: string }>;
 }) {
-  const [params, context] = await Promise.all([searchParams, getAppContext()]);
+  const context = await getAppContext();
+  if (!context.access.ok || context.schemaError) {
+    return null;
+  }
+
+  const params = await searchParams;
 
   return (
     <CampaignsClient

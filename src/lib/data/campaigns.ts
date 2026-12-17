@@ -1,3 +1,7 @@
+import {
+  verifySalesAgentAdminAccess,
+  type AdminAccessCheckResult,
+} from "@/lib/auth/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type {
   SalesBusinessRecord,
@@ -8,6 +12,11 @@ import { parseLineOrCommaList, UUID_REGEX } from "./businesses";
 
 export const VALID_CAMPAIGN_STATUSES: ReadonlySet<SalesCampaignStatus> =
   new Set(["draft", "active", "paused", "completed", "archived"]);
+
+export const MAX_CAMPAIGN_SHORT_TEXT = 160;
+export const MAX_CAMPAIGN_LONG_TEXT = 4000;
+export const MAX_CAMPAIGN_KEYWORDS = 50;
+export const MAX_CAMPAIGN_KEYWORD_LENGTH = 100;
 
 export interface CampaignInputPayload {
   business_id: string;
@@ -59,6 +68,49 @@ export function validateCampaignInput(
     return trimmed.length > 0 ? trimmed : null;
   };
 
+  for (const [label, value] of [
+    ["Target country", raw.target_country],
+    ["Target location", raw.target_location],
+    ["Target industry", raw.target_industry],
+    ["Target business type", raw.target_business_type],
+  ] as const) {
+    if (typeof value === "string" && value.trim().length > MAX_CAMPAIGN_SHORT_TEXT) {
+      return {
+        ok: false,
+        message: `${label} must be ${MAX_CAMPAIGN_SHORT_TEXT} characters or fewer.`,
+      };
+    }
+  }
+
+  for (const [label, value] of [
+    ["Objective", raw.objective],
+    ["Ideal customer profile", raw.ideal_customer_profile],
+    ["Qualification criteria", raw.qualification_criteria],
+    ["Outreach strategy", raw.outreach_strategy],
+    ["Notes", raw.notes],
+  ] as const) {
+    if (typeof value === "string" && value.trim().length > MAX_CAMPAIGN_LONG_TEXT) {
+      return {
+        ok: false,
+        message: `${label} must be ${MAX_CAMPAIGN_LONG_TEXT} characters or fewer.`,
+      };
+    }
+  }
+
+  const searchKeywords = parseLineOrCommaList(raw.search_keywords);
+  if (searchKeywords.length > MAX_CAMPAIGN_KEYWORDS) {
+    return {
+      ok: false,
+      message: `Search keywords can include at most ${MAX_CAMPAIGN_KEYWORDS} entries.`,
+    };
+  }
+  if (searchKeywords.some((kw) => kw.length > MAX_CAMPAIGN_KEYWORD_LENGTH)) {
+    return {
+      ok: false,
+      message: `Each search keyword must be ${MAX_CAMPAIGN_KEYWORD_LENGTH} characters or fewer.`,
+    };
+  }
+
   return {
     ok: true,
     data: {
@@ -70,7 +122,7 @@ export function validateCampaignInput(
       target_location: optionalText(raw.target_location),
       target_industry: optionalText(raw.target_industry),
       target_business_type: optionalText(raw.target_business_type),
-      search_keywords: parseLineOrCommaList(raw.search_keywords),
+      search_keywords: searchKeywords,
       ideal_customer_profile:
         typeof raw.ideal_customer_profile === "string"
           ? raw.ideal_customer_profile.trim()
@@ -89,13 +141,34 @@ export function validateCampaignInput(
   };
 }
 
-export async function getCampaignDetail(campaignId: string): Promise<{
+export async function getCampaignDetail(
+  campaignId: string,
+  deps?: {
+    verifyAdmin?: () => Promise<AdminAccessCheckResult>;
+    fetchDetail?: (
+      id: string,
+    ) => Promise<{
+      campaign: SalesCampaignRecord | null;
+      business: SalesBusinessRecord | null;
+      error: string | null;
+    }>;
+  },
+): Promise<{
   campaign: SalesCampaignRecord | null;
   business: SalesBusinessRecord | null;
   error: string | null;
 }> {
+  const access = await (deps?.verifyAdmin ?? verifySalesAgentAdminAccess)();
+  if (!access.ok) {
+    return { campaign: null, business: null, error: access.message };
+  }
+
   if (!UUID_REGEX.test(campaignId)) {
     return { campaign: null, business: null, error: "Invalid campaign ID." };
+  }
+
+  if (deps?.fetchDetail) {
+    return deps.fetchDetail(campaignId);
   }
 
   const supabase = await createServerSupabaseClient();
@@ -106,6 +179,12 @@ export async function getCampaignDetail(campaignId: string): Promise<{
     .maybeSingle();
 
   if (campaignError || !campaign) {
+    if (campaignError) {
+      console.error(
+        "[data/campaigns] Failed to load campaign:",
+        campaignError.message,
+      );
+    }
     return {
       campaign: null,
       business: null,
@@ -121,6 +200,10 @@ export async function getCampaignDetail(campaignId: string): Promise<{
     .maybeSingle();
 
   if (businessError) {
+    console.error(
+      "[data/campaigns] Failed to load parent business:",
+      businessError.message,
+    );
     return {
       campaign: typedCampaign,
       business: null,

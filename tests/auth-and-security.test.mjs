@@ -10,6 +10,8 @@ const {
   isAllowlistedSalesAdminEmail,
   verifySalesAgentAdminAccess,
 } = await import("@/lib/auth/admin");
+const { getBusinessDetail } = await import("@/lib/data/businesses");
+const { getCampaignDetail } = await import("@/lib/data/campaigns");
 const { checkAppHealth } = await import("@/lib/server/health");
 const { getSalesAgentRuntimeSummary } = await import("@/lib/config/env");
 
@@ -182,4 +184,60 @@ test("Health report and runtime summary never leak credentials or enable auto-se
   const summary = getSalesAgentRuntimeSummary();
   assert.equal(summary.autoSendEnabled, false);
   assert.equal(summary.externalSearchConfigured, false);
+});
+
+test("verifySalesAgentAdminAccess only treats missing-schema codes as schema_not_ready", async () => {
+  const unexpectedRpcFailure = await verifySalesAgentAdminAccess({
+    rawAllowlist: "founder@salesagent.test",
+    getAuthenticatedUser: async () => ({
+      id: "11111111-1111-4111-8111-111111111111",
+      email: "founder@salesagent.test",
+      emailConfirmed: true,
+    }),
+    checkDbSalesAdmin: async () => ({
+      isAdmin: false,
+      errorCode: "42501",
+      errorMessage: "permission denied for function is_sales_admin",
+    }),
+  });
+
+  assert.equal(unexpectedRpcFailure.ok, false);
+  assert.equal(unexpectedRpcFailure.reason, "forbidden");
+  assert.equal(unexpectedRpcFailure.status, 403);
+});
+
+test("getBusinessDetail and getCampaignDetail reject unauthorized callers before querying", async () => {
+  let bizQueried = false;
+  const bizRes = await getBusinessDetail("11111111-1111-4111-8111-111111111111", {
+    verifyAdmin: async () => ({
+      ok: false,
+      reason: "forbidden",
+      status: 403,
+      message: "Access denied.",
+    }),
+    fetchDetail: async () => {
+      bizQueried = true;
+      return { business: null, campaigns: [], error: null };
+    },
+  });
+  assert.equal(bizQueried, false);
+  assert.equal(bizRes.business, null);
+  assert.equal(bizRes.error, "Access denied.");
+
+  let campQueried = false;
+  const campRes = await getCampaignDetail("22222222-2222-4222-8222-222222222222", {
+    verifyAdmin: async () => ({
+      ok: false,
+      reason: "forbidden",
+      status: 403,
+      message: "Access denied.",
+    }),
+    fetchDetail: async () => {
+      campQueried = true;
+      return { campaign: null, business: null, error: null };
+    },
+  });
+  assert.equal(campQueried, false);
+  assert.equal(campRes.campaign, null);
+  assert.equal(campRes.error, "Access denied.");
 });
