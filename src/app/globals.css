@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --sa-canvas: #f6f7fb;
+  --sa-surface: #ffffff;
+  --sa-surface-subtle: #f1f4f9;
+  --sa-ink: #0f172a;
+  --sa-ink-secondary: #334155;
+  --sa-muted: #64748b;
+  --sa-border: #e2e8f0;
+  --sa-border-strong: #cbd5e1;
+  --sa-accent: #4f46e5;
+  --sa-accent-hover: #4338ca;
+  --sa-accent-tint: rgba(79, 70, 229, 0.08);
+  --sa-sidebar-bg: linear-gradient(165deg, #0d111d 0%, #131b31 60%, #1a2140 100%);
+  --sa-grad-accent: linear-gradient(135deg, #4338ca 0%, #4f46e5 55%, #0284c7 100%);
+  --sa-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 16px -4px rgba(15, 23, 42, 0.05);
+  color-scheme: light;
+}
+
+:root.dark {
+  --sa-canvas: #090d16;
+  --sa-surface: #111827;
+  --sa-surface-subtle: #182235;
+  --sa-ink: #f8fafc;
+  --sa-ink-secondary: #cbd5e1;
+  --sa-muted: #94a3b8;
+  --sa-border: #1e293b;
+  --sa-border-strong: #334155;
+  --sa-accent: #818cf8;
+  --sa-accent-hover: #6366f1;
+  --sa-accent-tint: rgba(129, 140, 248, 0.14);
+  --sa-sidebar-bg: linear-gradient(165deg, #060911 0%, #0b1120 60%, #111936 100%);
+  --sa-grad-accent: linear-gradient(135deg, #4f46e5 0%, #6366f1 55%, #38bdf8 100%);
+  --sa-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 20px -6px rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--sa-canvas);
+  --color-foreground: var(--sa-ink);
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html,
+body {
+  background-color: var(--sa-canvas);
+  color: var(--sa-ink);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--sa-accent);
+  outline-offset: 2px;
+}
+
+.sa-card {
+  background-color: var(--sa-surface);
+  border: 1px solid var(--sa-border);
+  box-shadow: var(--sa-shadow-card);
+  border-radius: 1rem;
+}
+
+.sa-btn-primary {
+  background-image: var(--sa-grad-accent);
+  color: #ffffff;
+  transition: filter 150ms ease, transform 150ms ease;
+}
+
+.sa-btn-primary:hover {
+  filter: brightness(1.06);
+}
+
+.sa-btn-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
