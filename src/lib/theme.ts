@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 export type ThemePreference = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
@@ -12,17 +12,19 @@ export const THEME_INIT_SCRIPT = `(function(){try{var k="${THEME_STORAGE_KEY}";v
 const listeners = new Set<() => void>();
 let initialized = false;
 
-interface ThemeSnapshot {
+export interface ThemeSnapshot {
   preference: ThemePreference;
   resolvedTheme: ResolvedTheme;
+  hydrated: boolean;
 }
 
-const SERVER_SNAPSHOT: ThemeSnapshot = {
+export const SERVER_THEME_SNAPSHOT: ThemeSnapshot = {
   preference: "system",
   resolvedTheme: "light",
+  hydrated: false,
 };
 
-let currentSnapshot: ThemeSnapshot = SERVER_SNAPSHOT;
+let currentSnapshot: ThemeSnapshot = SERVER_THEME_SNAPSHOT;
 
 function readPreference(): ThemePreference {
   if (typeof window === "undefined") return "system";
@@ -55,48 +57,63 @@ function applyTheme(preference: ThemePreference, resolved: ResolvedTheme) {
   root.dataset.themePreference = preference;
 }
 
-function refreshSnapshot(notify = true) {
+function refreshSnapshot(notify = true, hydrated = currentSnapshot.hydrated) {
   const preference = readPreference();
   const resolvedTheme = resolveTheme(preference);
   applyTheme(preference, resolvedTheme);
 
   if (
     currentSnapshot.preference !== preference ||
-    currentSnapshot.resolvedTheme !== resolvedTheme
+    currentSnapshot.resolvedTheme !== resolvedTheme ||
+    currentSnapshot.hydrated !== hydrated
   ) {
-    currentSnapshot = { preference, resolvedTheme };
+    currentSnapshot = { preference, resolvedTheme, hydrated };
     if (notify) {
       listeners.forEach((listener) => listener());
     }
   }
 }
 
-function ensureInitialized() {
-  if (initialized || typeof window === "undefined") return;
-  initialized = true;
-  refreshSnapshot(false);
+export function ensureThemeClientSynced() {
+  if (typeof window === "undefined") return;
 
-  const mq = window.matchMedia("(prefers-color-scheme: dark)");
-  mq.addEventListener?.("change", () => refreshSnapshot(true));
-  window.addEventListener("storage", (event) => {
-    if (event.key === THEME_STORAGE_KEY) {
-      refreshSnapshot(true);
-    }
-  });
+  if (!initialized) {
+    initialized = true;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener?.("change", () => refreshSnapshot(true, true));
+    window.addEventListener("storage", (event) => {
+      if (event.key === THEME_STORAGE_KEY) {
+        refreshSnapshot(true, true);
+      }
+    });
+  }
+
+  refreshSnapshot(true, true);
 }
 
 function subscribe(listener: () => void) {
-  ensureInitialized();
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export function getThemeServerSnapshot(): ThemeSnapshot {
+  return SERVER_THEME_SNAPSHOT;
+}
+
+export function getThemeClientSnapshot(): ThemeSnapshot {
+  return currentSnapshot;
 }
 
 export function useTheme() {
   const snapshot = useSyncExternalStore(
     subscribe,
-    () => currentSnapshot,
-    () => SERVER_SNAPSHOT,
+    getThemeClientSnapshot,
+    getThemeServerSnapshot,
   );
+
+  useEffect(() => {
+    ensureThemeClientSynced();
+  }, []);
 
   function setTheme(preference: ThemePreference) {
     if (typeof window !== "undefined") {
@@ -106,13 +123,13 @@ export function useTheme() {
         // Ignore restricted storage contexts.
       }
     }
-    refreshSnapshot(true);
+    refreshSnapshot(true, true);
   }
 
   return {
     preference: snapshot.preference,
     resolvedTheme: snapshot.resolvedTheme,
-    hydrated: typeof window !== "undefined",
+    hydrated: snapshot.hydrated,
     setTheme,
   };
 }

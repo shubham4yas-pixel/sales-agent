@@ -13,7 +13,8 @@ export interface SalesAgentRuntimeSummary {
   aiModel: string;
   adminAllowlistConfigured: boolean;
   adminAllowlistCount: number;
-  externalSearchConfigured: false;
+  externalSearchConfigured: boolean;
+  tavilyConfigured: boolean;
   supportedDiscoveryModes: string[];
   autoSendEnabled: false;
 }
@@ -42,6 +43,15 @@ export function getSalesAgentGroqModel(
   return trimmed.length > 0 ? trimmed : DEFAULT_SALES_GROQ_MODEL;
 }
 
+export function getSalesAgentTavilyApiKey(
+  rawKey: string | undefined = process.env.SALES_AGENT_TAVILY_API_KEY,
+): string | null {
+  assertServerOnly("getSalesAgentTavilyApiKey");
+  if (typeof rawKey !== "string") return null;
+  const trimmed = rawKey.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
  * Returns non-secret operational configuration diagnostics for `/settings` and `/dashboard`.
  * Never reveals raw API keys, credentials, or administrator email addresses.
@@ -50,6 +60,7 @@ export function getSalesAgentRuntimeSummary(): SalesAgentRuntimeSummary {
   assertServerOnly("getSalesAgentRuntimeSummary");
   const supabaseEnv = getSupabaseEnv();
   const allowlist = parseSalesAgentAdminEmails();
+  const tavilyConfigured = getSalesAgentTavilyApiKey() !== null;
 
   return {
     supabaseConfigured: supabaseEnv.isConfigured,
@@ -59,7 +70,8 @@ export function getSalesAgentRuntimeSummary(): SalesAgentRuntimeSummary {
     aiModel: getSalesAgentGroqModel(),
     adminAllowlistConfigured: allowlist.configured,
     adminAllowlistCount: allowlist.allowedEmails.size,
-    externalSearchConfigured: false,
+    externalSearchConfigured: tavilyConfigured,
+    tavilyConfigured,
     supportedDiscoveryModes: [...SUPPORTED_DISCOVERY_MODES],
     autoSendEnabled: SALES_AGENT_AUTO_SEND_ENABLED,
   };

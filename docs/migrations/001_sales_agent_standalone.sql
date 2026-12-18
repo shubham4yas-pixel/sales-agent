@@ -251,7 +251,7 @@ CREATE TABLE IF NOT EXISTS public.sales_prospects (
   CONSTRAINT fk_sales_prospects_duplicate_same_business
     FOREIGN KEY (possible_duplicate_of, duplicate_business_id)
     REFERENCES public.sales_prospects(id, business_id)
-    ON DELETE SET NULL,
+    ON DELETE SET NULL (possible_duplicate_of, duplicate_business_id),
   CONSTRAINT chk_sales_prospects_duplicate_business CHECK (
     (possible_duplicate_of IS NULL AND duplicate_business_id IS NULL) OR
     (
@@ -300,6 +300,7 @@ CREATE TABLE IF NOT EXISTS public.sales_decision_makers (
   created_by uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_sales_decision_makers_id_business UNIQUE (id, business_id),
   CONSTRAINT fk_sales_dm_campaign_business
     FOREIGN KEY (campaign_id, business_id)
     REFERENCES public.sales_campaigns(id, business_id)
@@ -340,6 +341,7 @@ CREATE TABLE IF NOT EXISTS public.sales_research (
   created_by uuid,
   researched_at timestamptz NOT NULL DEFAULT now(),
   created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_sales_research_id_business UNIQUE (id, business_id),
   CONSTRAINT fk_sales_research_campaign_business
     FOREIGN KEY (campaign_id, business_id)
     REFERENCES public.sales_campaigns(id, business_id)
@@ -362,7 +364,7 @@ CREATE TABLE IF NOT EXISTS public.sales_scores (
   business_id uuid NOT NULL REFERENCES public.sales_businesses(id) ON DELETE CASCADE,
   campaign_id uuid NOT NULL,
   prospect_id uuid NOT NULL,
-  research_id uuid REFERENCES public.sales_research(id) ON DELETE SET NULL,
+  research_id uuid,
   total_score integer NOT NULL CHECK (total_score >= 0 AND total_score <= 100),
   priority_tier text NOT NULL CHECK (priority_tier IN ('high', 'medium', 'low')),
   industry_relevance_score integer NOT NULL CHECK (industry_relevance_score >= 0),
@@ -391,7 +393,11 @@ CREATE TABLE IF NOT EXISTS public.sales_scores (
   CONSTRAINT fk_sales_scores_prospect_business
     FOREIGN KEY (prospect_id, business_id)
     REFERENCES public.sales_prospects(id, business_id)
-    ON DELETE CASCADE
+    ON DELETE CASCADE,
+  CONSTRAINT fk_sales_scores_research_business
+    FOREIGN KEY (research_id, business_id)
+    REFERENCES public.sales_research(id, business_id)
+    ON DELETE SET NULL (research_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_scores_prospect_time
@@ -406,7 +412,7 @@ CREATE TABLE IF NOT EXISTS public.sales_outreach_drafts (
   business_id uuid NOT NULL REFERENCES public.sales_businesses(id) ON DELETE CASCADE,
   campaign_id uuid NOT NULL,
   prospect_id uuid NOT NULL,
-  decision_maker_id uuid REFERENCES public.sales_decision_makers(id) ON DELETE SET NULL,
+  decision_maker_id uuid,
   channel text NOT NULL
     CHECK (channel IN ('linkedin', 'email', 'whatsapp', 'instagram', 'other')),
   approach text NOT NULL
@@ -434,6 +440,7 @@ CREATE TABLE IF NOT EXISTS public.sales_outreach_drafts (
   created_by uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_sales_outreach_drafts_id_business UNIQUE (id, business_id),
   CONSTRAINT fk_sales_drafts_campaign_business
     FOREIGN KEY (campaign_id, business_id)
     REFERENCES public.sales_campaigns(id, business_id)
@@ -441,7 +448,11 @@ CREATE TABLE IF NOT EXISTS public.sales_outreach_drafts (
   CONSTRAINT fk_sales_drafts_prospect_business
     FOREIGN KEY (prospect_id, business_id)
     REFERENCES public.sales_prospects(id, business_id)
-    ON DELETE CASCADE
+    ON DELETE CASCADE,
+  CONSTRAINT fk_sales_drafts_decision_maker_business
+    FOREIGN KEY (decision_maker_id, business_id)
+    REFERENCES public.sales_decision_makers(id, business_id)
+    ON DELETE SET NULL (decision_maker_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_outreach_drafts_business_status
@@ -456,8 +467,8 @@ CREATE TABLE IF NOT EXISTS public.sales_activities (
   business_id uuid NOT NULL REFERENCES public.sales_businesses(id) ON DELETE CASCADE,
   campaign_id uuid NOT NULL,
   prospect_id uuid NOT NULL,
-  decision_maker_id uuid REFERENCES public.sales_decision_makers(id) ON DELETE SET NULL,
-  draft_id uuid REFERENCES public.sales_outreach_drafts(id) ON DELETE SET NULL,
+  decision_maker_id uuid,
+  draft_id uuid,
   activity_type text NOT NULL
     CHECK (activity_type IN (
       'prospect_created',
@@ -494,7 +505,15 @@ CREATE TABLE IF NOT EXISTS public.sales_activities (
   CONSTRAINT fk_sales_activities_prospect_business
     FOREIGN KEY (prospect_id, business_id)
     REFERENCES public.sales_prospects(id, business_id)
-    ON DELETE CASCADE
+    ON DELETE CASCADE,
+  CONSTRAINT fk_sales_activities_decision_maker_business
+    FOREIGN KEY (decision_maker_id, business_id)
+    REFERENCES public.sales_decision_makers(id, business_id)
+    ON DELETE SET NULL (decision_maker_id),
+  CONSTRAINT fk_sales_activities_draft_business
+    FOREIGN KEY (draft_id, business_id)
+    REFERENCES public.sales_outreach_drafts(id, business_id)
+    ON DELETE SET NULL (draft_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_activities_business_occurred
@@ -509,7 +528,7 @@ CREATE TABLE IF NOT EXISTS public.sales_followups (
   business_id uuid NOT NULL REFERENCES public.sales_businesses(id) ON DELETE CASCADE,
   campaign_id uuid NOT NULL,
   prospect_id uuid NOT NULL,
-  draft_id uuid REFERENCES public.sales_outreach_drafts(id) ON DELETE SET NULL,
+  draft_id uuid,
   due_at timestamptz NOT NULL,
   status text NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'completed', 'rescheduled', 'cancelled')),
@@ -527,7 +546,11 @@ CREATE TABLE IF NOT EXISTS public.sales_followups (
   CONSTRAINT fk_sales_followups_prospect_business
     FOREIGN KEY (prospect_id, business_id)
     REFERENCES public.sales_prospects(id, business_id)
-    ON DELETE CASCADE
+    ON DELETE CASCADE,
+  CONSTRAINT fk_sales_followups_draft_business
+    FOREIGN KEY (draft_id, business_id)
+    REFERENCES public.sales_outreach_drafts(id, business_id)
+    ON DELETE SET NULL (draft_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_followups_business_status_due

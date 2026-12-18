@@ -61,6 +61,77 @@ test("Standalone SQL migration defines multi-business schema, composite FKs, and
   assert.ok(sql.includes("AND possible_duplicate_of <> id"));
 });
 
+test("Standalone SQL enforces same-business references and safe optional deletion", () => {
+  const sql = fs.readFileSync(
+    path.join(projectRoot, "docs/migrations/001_sales_agent_standalone.sql"),
+    "utf8",
+  );
+
+  for (const relation of [
+    "sales_campaigns",
+    "sales_prospects",
+    "sales_decision_makers",
+    "sales_research",
+    "sales_outreach_drafts",
+  ]) {
+    assert.ok(
+      sql.includes(`CONSTRAINT uq_${relation}_id_business UNIQUE (id, business_id)`),
+      `Missing composite referenced key for ${relation}`,
+    );
+  }
+
+  for (const constraint of [
+    "fk_sales_prospects_campaign_business",
+    "fk_sales_prospects_duplicate_same_business",
+    "fk_sales_dm_campaign_business",
+    "fk_sales_dm_prospect_business",
+    "fk_sales_research_campaign_business",
+    "fk_sales_research_prospect_business",
+    "fk_sales_scores_campaign_business",
+    "fk_sales_scores_prospect_business",
+    "fk_sales_scores_research_business",
+    "fk_sales_drafts_campaign_business",
+    "fk_sales_drafts_prospect_business",
+    "fk_sales_drafts_decision_maker_business",
+    "fk_sales_activities_campaign_business",
+    "fk_sales_activities_prospect_business",
+    "fk_sales_activities_decision_maker_business",
+    "fk_sales_activities_draft_business",
+    "fk_sales_followups_campaign_business",
+    "fk_sales_followups_prospect_business",
+    "fk_sales_followups_draft_business",
+  ]) {
+    assert.ok(sql.includes(`CONSTRAINT ${constraint}`), `Missing ${constraint}`);
+  }
+
+  assert.match(
+    sql,
+    /FOREIGN KEY \(possible_duplicate_of, duplicate_business_id\)[\s\S]*?ON DELETE SET NULL \(possible_duplicate_of, duplicate_business_id\)/,
+  );
+  assert.match(
+    sql,
+    /chk_sales_prospects_duplicate_business CHECK \([\s\S]*?possible_duplicate_of IS NULL AND duplicate_business_id IS NULL[\s\S]*?duplicate_business_id = business_id[\s\S]*?possible_duplicate_of <> id/,
+  );
+
+  for (const [column, fk, deleteAction] of [
+    ["research_id", "fk_sales_scores_research_business", "research_id"],
+    ["decision_maker_id", "fk_sales_drafts_decision_maker_business", "decision_maker_id"],
+    ["decision_maker_id", "fk_sales_activities_decision_maker_business", "decision_maker_id"],
+    ["draft_id", "fk_sales_activities_draft_business", "draft_id"],
+    ["draft_id", "fk_sales_followups_draft_business", "draft_id"],
+  ]) {
+    assert.ok(sql.includes(`${column} uuid,`), `${column} remains optional`);
+    const constraint = sql.slice(sql.indexOf(`CONSTRAINT ${fk}`));
+    assert.match(
+      constraint,
+      new RegExp(`FOREIGN KEY \\(${column}, business_id\\)[\\s\\S]*?ON DELETE SET NULL \\(${deleteAction}\\)`),
+    );
+  }
+
+  assert.match(sql, /FOREIGN KEY \(campaign_id, business_id\)[\s\S]*?ON DELETE CASCADE/);
+  assert.match(sql, /FOREIGN KEY \(prospect_id, business_id\)[\s\S]*?ON DELETE CASCADE/);
+});
+
 test("App layout and every authenticated page gate rendering on access.ok before loading metadata or details", () => {
   const layoutSrc = fs.readFileSync(
     path.join(projectRoot, "src/app/(app)/layout.tsx"),
@@ -75,6 +146,8 @@ test("App layout and every authenticated page gate rendering on access.ok before
     "src/app/(app)/businesses/[id]/page.tsx",
     "src/app/(app)/campaigns/page.tsx",
     "src/app/(app)/campaigns/[id]/page.tsx",
+    "src/app/(app)/discover/page.tsx",
+    "src/app/(app)/prospects/page.tsx",
     "src/app/(app)/settings/page.tsx",
   ]) {
     const src = fs.readFileSync(path.join(projectRoot, relPath), "utf8");
@@ -120,7 +193,7 @@ test("Standalone codebase has zero dependencies on ClientWeb auth, database func
   }
 });
 
-test("Standalone project excludes phase 3-7 feature endpoints and preserves .env.example hygiene", () => {
+test("Standalone project preserves Phase 3 discovery boundary and .env.example hygiene", () => {
   const envExample = fs.readFileSync(
     path.join(projectRoot, ".env.example"),
     "utf8",
@@ -131,17 +204,18 @@ test("Standalone project excludes phase 3-7 feature endpoints and preserves .env
     "SUPABASE_SERVICE_ROLE_KEY=",
     "SALES_AGENT_GROQ_API_KEY=",
     "SALES_AGENT_GROQ_MODEL=",
+    "SALES_AGENT_TAVILY_API_KEY=",
     "SALES_AGENT_ADMIN_EMAILS=",
   ]) {
     assert.ok(envExample.includes(requiredVar), `Missing ${requiredVar} in .env.example`);
   }
 
-  // Ensure scope stops at foundation routes only
-  for (const deferredRoute of ["discover", "prospects", "research", "outreach", "followups", "analytics"]) {
+  // Ensure scope stops at Phase 3 routes (Phase 4-7 routes remain deferred)
+  for (const deferredRoute of ["research", "outreach", "followups", "analytics"]) {
     assert.equal(
       fs.existsSync(path.join(projectRoot, "src/app/(app)", deferredRoute)),
       false,
-      `Deferred route /${deferredRoute} must not be implemented in standalone foundation`,
+      `Deferred route /${deferredRoute} must not be implemented in Phase 3`,
     );
   }
 });

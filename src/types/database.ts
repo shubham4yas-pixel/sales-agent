@@ -22,7 +22,27 @@ export type SalesCampaignStatus =
   | "completed"
   | "archived";
 
-export type SalesDiscoveryProviderKind = "manual" | "csv" | "url_batch";
+export type SalesDiscoveryProviderKind =
+  | "manual"
+  | "csv"
+  | "url_batch"
+  | "tavily"
+  | "serper"
+  | "brave";
+
+export type SalesDiscoveryJobStatus =
+  | "queued"
+  | "running"
+  | "paused"
+  | "completed"
+  | "partial"
+  | "failed"
+  | "cancelled";
+
+export type SalesProspectReviewStatus =
+  | "pending_review"
+  | "approved"
+  | "rejected";
 
 export type SalesPipelineStage =
   | "new"
@@ -67,6 +87,8 @@ export type SalesOutreachDraftStatus =
 
 export type SalesActivityType =
   | "prospect_created"
+  | "prospect_approved"
+  | "prospect_rejected"
   | "stage_changed"
   | "note"
   | "outreach_logged"
@@ -212,6 +234,41 @@ export type SalesProspectRecord = {
   last_contact_at: string | null;
   next_followup_at: string | null;
   notes: string | null;
+  review_status: SalesProspectReviewStatus;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  rejection_reason: string | null;
+  discovery_job_id: string | null;
+  discovered_at: string;
+  discovery_metadata: JsonValue;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SalesDiscoveryJobRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string;
+  provider: SalesDiscoveryProviderKind;
+  status: SalesDiscoveryJobStatus;
+  query_params: JsonValue;
+  cursor_state: JsonValue;
+  step_lock_token: string | null;
+  step_locked_until: string | null;
+  attempt_count: number;
+  total_items: number;
+  processed_items: number;
+  candidates_found: number;
+  prospects_created: number;
+  duplicates_flagged: number;
+  failed_items: number;
+  failure_details: JsonValue;
+  estimated_cost_usd: number;
+  error_message: string | null;
+  started_at: string | null;
+  paused_at: string | null;
+  finished_at: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -483,6 +540,17 @@ export type Database = {
         };
         Update: Partial<
           Omit<SalesFollowupRecord, "id" | "business_id" | "prospect_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_discovery_jobs: {
+        Row: SalesDiscoveryJobRecord;
+        Insert: Partial<SalesDiscoveryJobRecord> & {
+          business_id: string;
+          campaign_id: string;
+        };
+        Update: Partial<
+          Omit<SalesDiscoveryJobRecord, "id" | "business_id" | "campaign_id" | "created_at">
         >;
         Relationships: [];
       };

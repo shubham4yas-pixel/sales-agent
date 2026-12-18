@@ -113,9 +113,16 @@ async function SettingsContent() {
               </dd>
             </div>
             <div className="flex items-center justify-between gap-4 border-b border-[var(--sa-border)] pb-2.5">
-              <dt className="text-[var(--sa-muted)]">External Search APIs</dt>
+              <dt className="text-[var(--sa-muted)]">SALES_AGENT_TAVILY_API_KEY</dt>
               <dd>
-                <StatusBadge label="Disabled (future pluggable phase)" tone="neutral" />
+                <StatusBadge
+                  label={
+                    runtime.tavilyConfigured
+                      ? "Configured (Tavily active)"
+                      : "Missing (add key in .env.local)"
+                  }
+                  tone={runtime.tavilyConfigured ? "success" : "warning"}
+                />
               </dd>
             </div>
             <div className="flex items-center justify-between gap-4">

@@ -13,7 +13,9 @@ const {
 const { getBusinessDetail } = await import("@/lib/data/businesses");
 const { getCampaignDetail } = await import("@/lib/data/campaigns");
 const { checkAppHealth } = await import("@/lib/server/health");
-const { getSalesAgentRuntimeSummary } = await import("@/lib/config/env");
+const { getSalesAgentRuntimeSummary, getSalesAgentTavilyApiKey } = await import(
+  "@/lib/config/env"
+);
 
 test("sanitizeRelativePath blocks external, protocol-relative, and control characters", () => {
   assert.equal(sanitizeRelativePath("/businesses/123"), "/businesses/123");
@@ -30,6 +32,9 @@ test("Route protection enforces authentication across private UI and API routes"
   assert.equal(isPublicPath("/dashboard"), false);
   assert.equal(isPublicPath("/businesses"), false);
   assert.equal(isPublicPath("/campaigns"), false);
+  assert.equal(isPublicPath("/discover"), false);
+  assert.equal(isPublicPath("/prospects"), false);
+  assert.equal(isPublicPath("/api/discovery/jobs"), false);
   assert.equal(isPublicPath("/settings"), false);
 
   assert.deepEqual(
@@ -183,7 +188,8 @@ test("Health report and runtime summary never leak credentials or enable auto-se
 
   const summary = getSalesAgentRuntimeSummary();
   assert.equal(summary.autoSendEnabled, false);
-  assert.equal(summary.externalSearchConfigured, false);
+  assert.equal(summary.tavilyConfigured, getSalesAgentTavilyApiKey() !== null);
+  assert.equal(summary.externalSearchConfigured, summary.tavilyConfigured);
 });
 
 test("verifySalesAgentAdminAccess only treats missing-schema codes as schema_not_ready", async () => {

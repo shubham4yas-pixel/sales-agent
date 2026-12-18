@@ -1,6 +1,8 @@
 import {
   Building2,
+  ClipboardCheck,
   LayoutDashboard,
+  SearchCheck,
   SlidersHorizontal,
   Target,
   type LucideIcon,
@@ -27,6 +29,16 @@ export const APP_NAV_ITEMS: AppNavItem[] = [
     label: "Campaigns",
     href: "/campaigns",
     icon: Target,
+  },
+  {
+    label: "Discover Prospects",
+    href: "/discover",
+    icon: SearchCheck,
+  },
+  {
+    label: "Prospect Review",
+    href: "/prospects",
+    icon: ClipboardCheck,
   },
   {
     label: "Settings",

@@ -45,18 +45,25 @@ async function DashboardContent() {
         actions={
           <>
             <Link
+              href="/discover"
+              className="sa-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+            >
+              <Target className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Discover Prospects</span>
+            </Link>
+            <Link
+              href="/prospects"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--sa-border-strong)] bg-[var(--sa-surface)] px-3.5 py-2 text-xs font-medium text-[var(--sa-ink-secondary)] hover:bg-[var(--sa-surface-subtle)]"
+            >
+              <span>Review Queue</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+            <Link
               href="/businesses"
               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--sa-border-strong)] bg-[var(--sa-surface)] px-3.5 py-2 text-xs font-medium text-[var(--sa-ink-secondary)] hover:bg-[var(--sa-surface-subtle)]"
             >
               <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Manage Businesses</span>
-            </Link>
-            <Link
-              href="/campaigns"
-              className="sa-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-            >
-              <Target className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Manage Campaigns</span>
+              <span>Businesses</span>
             </Link>
           </>
         }
@@ -256,7 +263,7 @@ async function DashboardContent() {
             <li className="flex items-start gap-2">
               <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden="true" />
               <span>
-                Upcoming phases (pending approval): Manual/CSV/URL Discovery, Research Dossiers, Evidence-Based Lead Scoring, Manual Outreach Drafts, CRM, Follow-ups, and Analytics.
+                Active Phase 3: Checkpointed Prospect Discovery (CSV, URL Batch, Manual, Tavily) and Approval Queue. Next phases: AI Research, Lead Scoring, Manual Outreach Drafts, CRM, Follow-ups, and Analytics.
               </span>
             </li>
           </ul>

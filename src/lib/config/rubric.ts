@@ -22,7 +22,7 @@ export const DEFAULT_PRIORITY_THRESHOLDS: Readonly<PriorityThresholds> =
   });
 
 export const SUPPORTED_DISCOVERY_MODES: readonly SalesDiscoveryProviderKind[] =
-  Object.freeze(["manual", "csv", "url_batch"]);
+  Object.freeze(["manual", "csv", "url_batch", "tavily"]);
 
 /**
  * Architectural invariant: outreach drafts are reviewed and copied by a human.
