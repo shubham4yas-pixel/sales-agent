@@ -2,9 +2,12 @@
   "name": "sales-agent",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
     "test": "node --import ./tests/register-ts-loader.mjs --test tests/*.test.mjs",
@@ -29,5 +32,8 @@
     "eslint-config-next": "16.5.2",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
+  },
+  "volta": {
+    "node": "22.24.0"
   }
 }

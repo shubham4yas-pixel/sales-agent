@@ -6,11 +6,9 @@ import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL?.startsWith("http")
-      ? process.env.NEXT_PUBLIC_SITE_URL
-      : "http://localhost:3000",
-  ),
+  metadataBase: process.env.NEXT_PUBLIC_SITE_URL?.startsWith("https://")
+    ? new URL(process.env.NEXT_PUBLIC_SITE_URL)
+    : undefined,
   title: {
     default: "SalesAgent — Multi-Business Acquisition Workspace",
     template: "%s | SalesAgent",
