@@ -36,6 +36,7 @@ export interface ProspectQueueItem {
   widget_vendors: string[];
   pipeline_stage: SalesPipelineStage;
   priority: SalesPriorityTier;
+  latest_score: number | null;
   source: string;
   source_url: string | null;
   discovered_at: string;
@@ -48,6 +49,7 @@ export interface ProspectQueueItem {
   duplicate_target_domain: string | null;
   extraction_method: string | null;
   fetch_error: string | null;
+  source_evidence: string | null;
 }
 
 function asStringMap(raw: JsonValue): Record<string, string> {
@@ -84,15 +86,17 @@ function parseChannelSignals(raw: JsonValue): {
 function parseDiscoveryMetadataSummary(raw: JsonValue): {
   extraction_method: string | null;
   fetch_error: string | null;
+  source_evidence: string | null;
 } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { extraction_method: null, fetch_error: null };
+    return { extraction_method: null, fetch_error: null, source_evidence: null };
   }
   const obj = raw as Record<string, unknown>;
   return {
     extraction_method:
       typeof obj.extraction_method === "string" ? obj.extraction_method : null,
     fetch_error: typeof obj.fetch_error === "string" ? obj.fetch_error : null,
+    source_evidence: typeof obj.source_evidence === "string" ? obj.source_evidence : null,
   };
 }
 
@@ -240,6 +244,7 @@ export async function listProspectsForReview(
       widget_vendors: signals.widget_vendors,
       pipeline_stage: row.pipeline_stage,
       priority: row.priority,
+      latest_score: row.latest_score,
       source: row.source,
       source_url: row.source_url,
       discovered_at: row.discovered_at,
@@ -252,6 +257,7 @@ export async function listProspectsForReview(
       duplicate_target_domain: dupTarget?.normalized_domain ?? null,
       extraction_method: meta.extraction_method,
       fetch_error: meta.fetch_error,
+      source_evidence: meta.source_evidence,
     };
   });
 

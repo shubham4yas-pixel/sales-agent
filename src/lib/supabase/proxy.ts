@@ -14,6 +14,9 @@ export const PUBLIC_PREFIXES = [
   "/auth/callback",
   "/auth/error",
   "/api/health",
+  "/api/unsubscribe",
+  "/api/webhooks/resend",
+  "/api/cron/tick",
 ];
 
 export function isPublicPath(pathname: string): boolean {

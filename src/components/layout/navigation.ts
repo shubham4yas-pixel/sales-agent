@@ -1,9 +1,11 @@
 import {
   Building2,
   ClipboardCheck,
-  LayoutDashboard,
+  MessageSquareReply,
   SearchCheck,
+  Send,
   SlidersHorizontal,
+  Sparkles,
   Target,
   type LucideIcon,
 } from "lucide-react";
@@ -16,14 +18,24 @@ export interface AppNavItem {
 
 export const APP_NAV_ITEMS: AppNavItem[] = [
   {
-    label: "Dashboard",
+    label: "Command Centre",
     href: "/dashboard",
-    icon: LayoutDashboard,
+    icon: Sparkles,
   },
   {
-    label: "Business Profiles",
-    href: "/businesses",
-    icon: Building2,
+    label: "Approval & Outreach",
+    href: "/outreach",
+    icon: Send,
+  },
+  {
+    label: "Replies & Follow-ups",
+    href: "/followups",
+    icon: MessageSquareReply,
+  },
+  {
+    label: "Prospects",
+    href: "/prospects",
+    icon: ClipboardCheck,
   },
   {
     label: "Campaigns",
@@ -31,14 +43,14 @@ export const APP_NAV_ITEMS: AppNavItem[] = [
     icon: Target,
   },
   {
-    label: "Discover Prospects",
+    label: "Discover",
     href: "/discover",
     icon: SearchCheck,
   },
   {
-    label: "Prospect Review",
-    href: "/prospects",
-    icon: ClipboardCheck,
+    label: "Businesses",
+    href: "/businesses",
+    icon: Building2,
   },
   {
     label: "Settings",

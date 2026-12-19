@@ -10,6 +10,7 @@ import { createServerSupabaseClient } from "@/lib/supabase/server";
 export const metadata: Metadata = {
   title: "Prospect Review",
 };
+export const maxDuration = 60;
 
 const VALID_FILTERS = new Set<ProspectQueueFilter>([
   "pending_review",

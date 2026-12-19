@@ -1,0 +1,108 @@
+import { getSalesAgentBraveApiKey } from "@/lib/config/env";
+import { normalizeBusinessName, normalizeDomain } from "../dedup";
+import { isRestrictedSocialDomain, parseHttpOrHttpsUrl } from "../ssrf-guard";
+import { buildTavilySearchQueries } from "./tavily";
+import type {
+  DiscoveryCandidate,
+  DiscoveryProvider,
+  DiscoveryProviderResult,
+  DiscoveryProviderSearchContext,
+} from "../types";
+
+const BRAVE_ENDPOINT = "https://api.search.brave.com/res/v1/web/search";
+
+interface BraveResultItem {
+  title?: unknown;
+  url?: unknown;
+  description?: unknown;
+}
+
+export class BraveDiscoveryProvider implements DiscoveryProvider {
+  readonly kind = "brave" as const;
+
+  isConfigured(): boolean {
+    return getSalesAgentBraveApiKey() !== null;
+  }
+
+  async search(context: DiscoveryProviderSearchContext): Promise<DiscoveryProviderResult> {
+    const apiKey = getSalesAgentBraveApiKey();
+    if (!apiKey) {
+      throw new Error(
+        "Brave search is not configured. Add SALES_AGENT_BRAVE_API_KEY to enable it.",
+      );
+    }
+
+    const queries = buildTavilySearchQueries(context);
+    const targetCap = Math.max(1, Math.min(context.maxResults, 50));
+    const seen = new Set<string>();
+    const candidates: DiscoveryCandidate[] = [];
+    const warnings: string[] = [];
+
+    for (const query of queries) {
+      if (candidates.length >= targetCap) break;
+      const url = new URL(BRAVE_ENDPOINT);
+      url.searchParams.set("q", query);
+      url.searchParams.set("count", String(Math.min(20, targetCap)));
+      if (/india/i.test(context.targetCountry ?? "")) {
+        url.searchParams.set("country", "IN");
+      }
+
+      const response = await fetch(url.toString(), {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "X-Subscription-Token": apiKey,
+        },
+        signal: AbortSignal.timeout(12_000),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Brave search failed (HTTP ${response.status}).`);
+      }
+
+      const payload = (await response.json()) as {
+        web?: { results?: BraveResultItem[] };
+      };
+      for (const item of payload.web?.results ?? []) {
+        if (candidates.length >= targetCap) break;
+        const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
+        const parsed = parseHttpOrHttpsUrl(rawUrl);
+        if (!parsed || isRestrictedSocialDomain(parsed.hostname)) continue;
+        const domain = normalizeDomain(parsed.toString());
+        if (!domain || seen.has(`domain:${domain}`)) continue;
+        seen.add(`domain:${domain}`);
+
+        const title = typeof item.title === "string" ? item.title.trim() : null;
+        const snippet = typeof item.description === "string" ? item.description.trim() : null;
+        const companyName =
+          title?.split(/\s+[|\-–—:]\s+/)[0]?.trim().slice(0, 100) ||
+          domain.split(".")[0];
+        const normName = normalizeBusinessName(companyName);
+        if (normName && seen.has(`name:${normName}`)) continue;
+        if (normName) seen.add(`name:${normName}`);
+
+        candidates.push({
+          dedupeKey: `domain:${domain}`,
+          sourceType: "brave",
+          companyName,
+          website: parsed.toString(),
+          domain,
+          industry: context.targetIndustry ?? null,
+          country: context.targetCountry ?? null,
+          city: context.targetLocation ?? null,
+          description: snippet ? snippet.slice(0, 400) : null,
+          contactEmail: null,
+          contactPhone: null,
+          sourceUrl: parsed.toString(),
+          rawSnippet: snippet ? snippet.slice(0, 600) : null,
+        });
+      }
+    }
+
+    if (candidates.length === 0) {
+      warnings.push("Brave returned no business websites for those search criteria.");
+    }
+
+    return { provider: "brave", candidates, queriesExecuted: queries, warnings };
+  }
+}

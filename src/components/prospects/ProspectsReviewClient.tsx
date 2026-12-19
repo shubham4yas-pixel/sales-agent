@@ -19,6 +19,7 @@ import {
   bulkApproveProspectsAction,
   reviewProspectAction,
 } from "@/app/actions/prospects";
+import { prepareDraftsAction, researchProspectAction } from "@/app/actions/research";
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -153,6 +154,38 @@ export function ProspectsReviewClient({
     });
   }
 
+  const awaitingResearch = initialItems.filter(item =>
+    item.review_status === "approved" && item.latest_score === null && item.campaign_id === activeCampaign?.id
+  ).slice(0, 40);
+
+  function researchApproved() {
+    if (!activeBusiness || !activeCampaign || scopeAllCampaigns || !awaitingResearch.length) return;
+    setFeedbackError(null);
+    setFeedbackSuccess(null);
+    startTransition(async () => {
+      let researched = 0;
+      let drafted = 0;
+      let failed = 0;
+      for (const item of awaitingResearch) {
+        const scope = { businessId: activeBusiness.id, campaignId: item.campaign_id, prospectId: item.id };
+        try {
+          const result = await researchProspectAction(scope);
+          if (!result.ok) { failed++; continue; }
+          researched++;
+          if (result.qualified) {
+            const drafts = await prepareDraftsAction(scope);
+            if (drafts.ok) drafted++;
+            else failed++;
+          }
+        } catch { failed++; }
+        setFeedbackSuccess("Researched " + researched + " of " + awaitingResearch.length + " prospects.");
+      }
+      setFeedbackSuccess("Researched " + researched + " prospects and prepared drafts for " + drafted + ".");
+      if (failed) setFeedbackError(failed + " research or draft steps failed. Open the prospect to retry.");
+      router.refresh();
+    });
+  }
+
   function toggleSelection(prospectId: string) {
     setSelectedIds((prev) =>
       prev.includes(prospectId)
@@ -210,6 +243,12 @@ export function ProspectsReviewClient({
           </Link>
         }
       />
+      {initialFilter === "approved" && !scopeAllCampaigns && awaitingResearch.length > 0 && (
+        <button type="button" disabled={isPending} onClick={researchApproved}
+          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+          Research {awaitingResearch.length} approved prospects and prepare qualified drafts
+        </button>
+      )}
 
       {!activeBusiness ? (
         <Card className="p-6 text-sm text-[var(--sa-muted)]">
@@ -435,6 +474,11 @@ export function ProspectsReviewClient({
                           ) : null}
 
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+                            {item.review_status === "approved" && (
+                              <Link href={"/prospects/" + item.id} className="inline-flex items-center gap-1 text-indigo-600 hover:underline dark:text-indigo-400">
+                                Research and drafts <Sparkles className="h-3 w-3" aria-hidden="true" />
+                              </Link>
+                            )}
                             {item.website_url ? (
                               <a
                                 href={item.website_url}
@@ -477,6 +521,9 @@ export function ProspectsReviewClient({
                               <span>{item.whatsapp_signals.join(" · ")}</span>
                             </div>
                           ) : null}
+                          {item.source_evidence && (
+                            <p className="text-xs text-[var(--sa-muted)]">Source excerpts · {item.source_evidence}</p>
+                          )}
 
                           <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--sa-muted)]">
                             <span>

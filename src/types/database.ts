@@ -405,6 +405,243 @@ export type SalesFollowupRecord = {
   updated_at: string;
 };
 
+export type SalesCampaignPlanStatus =
+  | "draft"
+  | "planning"
+  | "running"
+  | "paused"
+  | "awaiting_approval"
+  | "executing"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type SalesAgentType =
+  | "planner"
+  | "discovery"
+  | "browser_research"
+  | "company_research"
+  | "decision_maker"
+  | "qualification"
+  | "outreach"
+  | "reply_intelligence"
+  | "execution";
+
+export type SalesReplyClassification =
+  | "interested"
+  | "meeting_requested"
+  | "needs_more_info"
+  | "not_interested"
+  | "no_response"
+  | "wrong_contact"
+  | "out_of_office"
+  | "unsubscribed";
+
+export type SalesOutreachDeliveryStatus =
+  | "draft"
+  | "queued"
+  | "sending"
+  | "sent"
+  | "delivered"
+  | "bounced"
+  | "complained"
+  | "failed"
+  | "suppressed"
+  | "manual_sent"
+  | "cancelled";
+
+export type SalesSuppressionReason =
+  | "unsubscribed"
+  | "bounced"
+  | "complaint"
+  | "not_interested"
+  | "wrong_contact"
+  | "manual";
+
+export type SalesCampaignPlanRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string;
+  prompt: string;
+  structured_spec: JsonValue;
+  execution_plan: JsonValue;
+  refinements: JsonValue;
+  scoring_weights: JsonValue;
+  target_prospect_count: number;
+  approval_policy: "approval_required" | "campaign_approved" | "manual_only";
+  execution_status: SalesCampaignPlanStatus;
+  current_stage: string;
+  missing_details: JsonValue;
+  execution_summary: string | null;
+  min_qualification_score: number;
+  paused_at: string | null;
+  last_checkpoint_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SalesAgentJobRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string;
+  plan_id: string | null;
+  prospect_id: string | null;
+  agent_type: SalesAgentType;
+  status: SalesDiscoveryJobStatus;
+  idempotency_key: string | null;
+  input_payload: JsonValue;
+  checkpoint_state: JsonValue;
+  output_summary: JsonValue;
+  lock_token: string | null;
+  locked_until: string | null;
+  attempt_count: number;
+  max_attempts: number;
+  total_items: number;
+  processed_items: number;
+  failed_items: number;
+  error_message: string | null;
+  next_retry_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SalesResearchEvidenceRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string;
+  prospect_id: string;
+  research_id: string | null;
+  evidence_kind: "verified_fact" | "inference" | "signal" | "unknown";
+  topic: string;
+  claim: string;
+  quote: string | null;
+  source_url: string | null;
+  page_type: string | null;
+  http_status: number | null;
+  confidence: SalesConfidenceLevel;
+  retrieved_at: string;
+  created_at: string;
+};
+
+export type SalesOutreachMessageRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string;
+  prospect_id: string;
+  decision_maker_id: string | null;
+  draft_id: string | null;
+  direction: "outbound" | "inbound";
+  channel: SalesOutreachChannel;
+  message_type: "initial" | "connection_note" | "follow_up_1" | "follow_up_2" | "reply" | "other";
+  recipient_name: string | null;
+  recipient_address: string | null;
+  recipient_profile_url: string | null;
+  recipient_verified: boolean;
+  subject: string | null;
+  body: string;
+  evidence_refs: JsonValue;
+  provider: "manual" | "resend" | "gmail" | "linkedin_manual" | "whatsapp_cloud";
+  provider_message_id: string | null;
+  idempotency_key: string | null;
+  approval_status: "pending_approval" | "approved" | "rejected";
+  delivery_status: SalesOutreachDeliveryStatus;
+  consent_verified: boolean;
+  template_name: string | null;
+  attempt_count: number;
+  error_message: string | null;
+  scheduled_at: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  sent_at: string | null;
+  delivered_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SalesOutreachEventRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string;
+  prospect_id: string;
+  message_id: string;
+  event_type: string;
+  provider_event_id: string | null;
+  payload: JsonValue;
+  occurred_at: string;
+  created_at: string;
+};
+
+export type SalesConversationReplyRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string;
+  prospect_id: string;
+  message_id: string | null;
+  channel: "email" | "linkedin" | "whatsapp" | "instagram" | "phone" | "other";
+  sender_address: string | null;
+  subject: string | null;
+  body: string;
+  classification: SalesReplyClassification;
+  confidence: SalesConfidenceLevel;
+  rationale: string | null;
+  objections: JsonValue;
+  recommended_next_action: string | null;
+  suggested_followup_draft: string | null;
+  followups_halted: boolean;
+  received_at: string;
+  classified_by: string | null;
+  created_by: string | null;
+  created_at: string;
+};
+
+export type SalesSuppressionRecord = {
+  id: string;
+  business_id: string;
+  identifier_type: "email" | "domain" | "phone" | "prospect_id";
+  identifier_value: string;
+  reason: SalesSuppressionReason;
+  source: string;
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
+};
+
+export type SalesProviderUsageRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string | null;
+  prospect_id: string | null;
+  provider: string;
+  task_type: string;
+  model: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  credits_used: number;
+  estimated_cost_usd: number | null;
+  latency_ms: number | null;
+  ok: boolean;
+  error_code: string | null;
+  created_at: string;
+};
+
+export type SalesAgentLogRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string | null;
+  prospect_id: string | null;
+  job_id: string | null;
+  agent_type: string;
+  level: "debug" | "info" | "warn" | "error";
+  message: string;
+  metadata: JsonValue;
+  created_at: string;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -551,6 +788,124 @@ export type Database = {
         };
         Update: Partial<
           Omit<SalesDiscoveryJobRecord, "id" | "business_id" | "campaign_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_campaign_plans: {
+        Row: SalesCampaignPlanRecord;
+        Insert: Partial<SalesCampaignPlanRecord> & {
+          business_id: string;
+          campaign_id: string;
+          prompt: string;
+        };
+        Update: Partial<
+          Omit<SalesCampaignPlanRecord, "id" | "business_id" | "campaign_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_agent_jobs: {
+        Row: SalesAgentJobRecord;
+        Insert: Partial<SalesAgentJobRecord> & {
+          business_id: string;
+          campaign_id: string;
+          agent_type: SalesAgentType;
+        };
+        Update: Partial<
+          Omit<SalesAgentJobRecord, "id" | "business_id" | "campaign_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_research_evidence: {
+        Row: SalesResearchEvidenceRecord;
+        Insert: Partial<SalesResearchEvidenceRecord> & {
+          business_id: string;
+          campaign_id: string;
+          prospect_id: string;
+          topic: string;
+          claim: string;
+        };
+        Update: Partial<
+          Omit<SalesResearchEvidenceRecord, "id" | "business_id" | "prospect_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_outreach_messages: {
+        Row: SalesOutreachMessageRecord;
+        Insert: Partial<SalesOutreachMessageRecord> & {
+          business_id: string;
+          campaign_id: string;
+          prospect_id: string;
+          channel: SalesOutreachChannel;
+          body: string;
+        };
+        Update: Partial<
+          Omit<SalesOutreachMessageRecord, "id" | "business_id" | "prospect_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_outreach_events: {
+        Row: SalesOutreachEventRecord;
+        Insert: Partial<SalesOutreachEventRecord> & {
+          business_id: string;
+          campaign_id: string;
+          prospect_id: string;
+          message_id: string;
+          event_type: string;
+        };
+        Update: Partial<
+          Omit<SalesOutreachEventRecord, "id" | "business_id" | "message_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_conversation_replies: {
+        Row: SalesConversationReplyRecord;
+        Insert: Partial<SalesConversationReplyRecord> & {
+          business_id: string;
+          campaign_id: string;
+          prospect_id: string;
+          channel: "email" | "linkedin" | "whatsapp" | "instagram" | "phone" | "other";
+          body: string;
+          classification: SalesReplyClassification;
+        };
+        Update: Partial<
+          Omit<SalesConversationReplyRecord, "id" | "business_id" | "prospect_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_suppression_list: {
+        Row: SalesSuppressionRecord;
+        Insert: Partial<SalesSuppressionRecord> & {
+          business_id: string;
+          identifier_type: "email" | "domain" | "phone" | "prospect_id";
+          identifier_value: string;
+          reason: SalesSuppressionReason;
+        };
+        Update: Partial<
+          Omit<SalesSuppressionRecord, "id" | "business_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_provider_usage: {
+        Row: SalesProviderUsageRecord;
+        Insert: Partial<SalesProviderUsageRecord> & {
+          business_id: string;
+          provider: string;
+          task_type: string;
+        };
+        Update: Partial<
+          Omit<SalesProviderUsageRecord, "id" | "business_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_agent_logs: {
+        Row: SalesAgentLogRecord;
+        Insert: Partial<SalesAgentLogRecord> & {
+          business_id: string;
+          agent_type: string;
+          message: string;
+        };
+        Update: Partial<
+          Omit<SalesAgentLogRecord, "id" | "business_id" | "created_at">
         >;
         Relationships: [];
       };

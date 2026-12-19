@@ -1,4 +1,5 @@
 import { getSalesAgentGroqApiKey, getSalesAgentGroqModel } from "@/lib/config/env";
+import { estimateGroqCostUsd } from "@/lib/config/groq-pricing";
 import { normalizeBusinessName, normalizeDomain } from "./dedup";
 import type {
   DiscoveryCandidate,
@@ -135,16 +136,14 @@ async function structureWithGroq(
       const parsed = JSON.parse(content) as GroqStructuredProfile;
       const promptTokens = Number(data.usage?.prompt_tokens ?? 0) || 0;
       const completionTokens = Number(data.usage?.completion_tokens ?? 0) || 0;
-      const estimatedCostUsd = Number(
-        ((promptTokens * 0.00000015) + (completionTokens * 0.0000006)).toFixed(6),
-      );
+      const estimatedCostUsd = estimateGroqCostUsd(model, promptTokens, completionTokens);
 
       return {
         profile: parsed,
         promptTokens,
         completionTokens,
-        estimatedCostUsd,
-        warning: null,
+        estimatedCostUsd: estimatedCostUsd ?? 0,
+        warning: estimatedCostUsd === null ? "Cost estimate unavailable for the configured Groq model." : null,
       };
     } catch {
       if (attempt === 0) continue;
@@ -313,6 +312,7 @@ export async function normalizeProspectCandidate(input: {
         fetch_error: extractedWebsite?.fetchError ?? null,
         page_title: extractedWebsite?.title ?? null,
         raw_snippet: candidate.rawSnippet ?? null,
+        source_evidence: clampString(candidate.rawRow?.source_evidence, 600),
         extraction_method: aiResult.profile ? "deterministic+groq" : "deterministic",
         ai_prompt_tokens: aiResult.promptTokens,
         ai_completion_tokens: aiResult.completionTokens,

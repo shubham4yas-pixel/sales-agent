@@ -90,10 +90,10 @@ function Sidebar({
           />
           <div className="min-w-0">
             <p className="truncate text-xs font-medium text-amber-100">
-              Manual Outreach Only
+              Approval Required
             </p>
             <p className="truncate text-[11px] text-amber-200/80">
-              Standalone Private Workspace
+              No silent outbound sends
             </p>
           </div>
         </div>

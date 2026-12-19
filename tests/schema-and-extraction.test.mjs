@@ -148,6 +148,8 @@ test("App layout and every authenticated page gate rendering on access.ok before
     "src/app/(app)/campaigns/[id]/page.tsx",
     "src/app/(app)/discover/page.tsx",
     "src/app/(app)/prospects/page.tsx",
+    "src/app/(app)/outreach/page.tsx",
+    "src/app/(app)/followups/page.tsx",
     "src/app/(app)/settings/page.tsx",
   ]) {
     const src = fs.readFileSync(path.join(projectRoot, relPath), "utf8");
@@ -193,7 +195,7 @@ test("Standalone codebase has zero dependencies on ClientWeb auth, database func
   }
 });
 
-test("Standalone project preserves Phase 3 discovery boundary and .env.example hygiene", () => {
+test("Autonomous execution migration 003 defines RLS-protected tables and .env.example hygiene", () => {
   const envExample = fs.readFileSync(
     path.join(projectRoot, ".env.example"),
     "utf8",
@@ -205,17 +207,35 @@ test("Standalone project preserves Phase 3 discovery boundary and .env.example h
     "SALES_AGENT_GROQ_API_KEY=",
     "SALES_AGENT_GROQ_MODEL=",
     "SALES_AGENT_TAVILY_API_KEY=",
+    "SALES_AGENT_RESEND_API_KEY=",
+    "SALES_AGENT_UNSUBSCRIBE_SECRET=",
     "SALES_AGENT_ADMIN_EMAILS=",
   ]) {
     assert.ok(envExample.includes(requiredVar), `Missing ${requiredVar} in .env.example`);
   }
 
-  // Ensure scope stops at Phase 3 routes (Phase 4-7 routes remain deferred)
-  for (const deferredRoute of ["research", "outreach", "followups", "analytics"]) {
-    assert.equal(
-      fs.existsSync(path.join(projectRoot, "src/app/(app)", deferredRoute)),
-      false,
-      `Deferred route /${deferredRoute} must not be implemented in Phase 3`,
+  const sql003 = fs.readFileSync(
+    path.join(projectRoot, "docs/migrations/003_autonomous_execution_platform.sql"),
+    "utf8",
+  );
+  for (const table of [
+    "sales_campaign_plans",
+    "sales_agent_jobs",
+    "sales_research_evidence",
+    "sales_outreach_messages",
+    "sales_outreach_events",
+    "sales_conversation_replies",
+    "sales_suppression_list",
+    "sales_provider_usage",
+    "sales_agent_logs",
+  ]) {
+    assert.ok(
+      sql003.includes(`CREATE TABLE IF NOT EXISTS public.${table}`),
+      `Missing table ${table} in migration 003`,
     );
   }
+  assert.ok(sql003.includes("ENABLE ROW LEVEL SECURITY"));
+  assert.ok(sql003.includes("public.is_sales_admin()"));
+  assert.ok(sql003.includes("REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon, authenticated"));
+  assert.equal(sql003.toLowerCase().includes("drop table"), false, "Migration 003 must be non-destructive");
 });

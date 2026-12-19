@@ -2,6 +2,7 @@ import { parseSalesAgentAdminEmails } from "@/lib/auth/admin";
 import { getSupabaseEnv } from "@/lib/supabase/env";
 import {
   DEFAULT_SALES_GROQ_MODEL,
+  DEFAULT_SALES_GROQ_MODEL_FAST,
   SALES_AGENT_AUTO_SEND_ENABLED,
   SUPPORTED_DISCOVERY_MODES,
 } from "./rubric";
@@ -11,10 +12,23 @@ export interface SalesAgentRuntimeSummary {
   serviceRoleConfigured: boolean;
   aiConfigured: boolean;
   aiModel: string;
+  aiModelFast: string;
+  aiModelStrong: string;
   adminAllowlistConfigured: boolean;
   adminAllowlistCount: number;
   externalSearchConfigured: boolean;
   tavilyConfigured: boolean;
+  serperConfigured: boolean;
+  braveConfigured: boolean;
+  browserProviderConfigured: boolean;
+  emailProviderConfigured: boolean;
+  emailProviderName: "resend" | "none";
+  emailFromConfigured: boolean;
+  resendWebhookConfigured: boolean;
+  whatsappConfigured: boolean;
+  unsubscribeSecretConfigured: boolean;
+  cronSecretConfigured: boolean;
+  linkedinMode: "compliant_manual_assisted";
   supportedDiscoveryModes: string[];
   autoSendEnabled: false;
 }
@@ -25,31 +39,116 @@ function assertServerOnly(fnName: string): void {
   }
 }
 
+function readOptionalEnv(rawValue: string | undefined): string | null {
+  if (typeof rawValue !== "string") return null;
+  const trimmed = rawValue.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export function getSalesAgentGroqApiKey(
   rawKey: string | undefined = process.env.SALES_AGENT_GROQ_API_KEY,
 ): string | null {
   assertServerOnly("getSalesAgentGroqApiKey");
-  if (typeof rawKey !== "string") return null;
-  const trimmed = rawKey.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  return readOptionalEnv(rawKey);
 }
 
 export function getSalesAgentGroqModel(
   rawModel: string | undefined = process.env.SALES_AGENT_GROQ_MODEL,
 ): string {
   assertServerOnly("getSalesAgentGroqModel");
-  if (typeof rawModel !== "string") return DEFAULT_SALES_GROQ_MODEL;
-  const trimmed = rawModel.trim();
-  return trimmed.length > 0 ? trimmed : DEFAULT_SALES_GROQ_MODEL;
+  return readOptionalEnv(rawModel) ?? DEFAULT_SALES_GROQ_MODEL;
+}
+
+export function getSalesAgentGroqFastModel(
+  rawModel: string | undefined = process.env.SALES_AGENT_GROQ_MODEL_FAST,
+): string {
+  assertServerOnly("getSalesAgentGroqFastModel");
+  return readOptionalEnv(rawModel) ?? DEFAULT_SALES_GROQ_MODEL_FAST;
+}
+
+export function getSalesAgentGroqStrongModel(
+  rawModel: string | undefined = process.env.SALES_AGENT_GROQ_MODEL_STRONG,
+): string {
+  assertServerOnly("getSalesAgentGroqStrongModel");
+  return readOptionalEnv(rawModel) ?? getSalesAgentGroqModel();
 }
 
 export function getSalesAgentTavilyApiKey(
   rawKey: string | undefined = process.env.SALES_AGENT_TAVILY_API_KEY,
 ): string | null {
   assertServerOnly("getSalesAgentTavilyApiKey");
-  if (typeof rawKey !== "string") return null;
-  const trimmed = rawKey.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  return readOptionalEnv(rawKey);
+}
+
+export function getSalesAgentSerperApiKey(
+  rawKey: string | undefined = process.env.SALES_AGENT_SERPER_API_KEY,
+): string | null {
+  assertServerOnly("getSalesAgentSerperApiKey");
+  return readOptionalEnv(rawKey);
+}
+
+export function getSalesAgentBraveApiKey(
+  rawKey: string | undefined = process.env.SALES_AGENT_BRAVE_API_KEY,
+): string | null {
+  assertServerOnly("getSalesAgentBraveApiKey");
+  return readOptionalEnv(rawKey);
+}
+
+export function getSalesAgentBrowserProviderConfig(): {
+  url: string | null;
+  apiKey: string | null;
+  configured: boolean;
+} {
+  assertServerOnly("getSalesAgentBrowserProviderConfig");
+  const url = readOptionalEnv(process.env.SALES_AGENT_BROWSER_PROVIDER_URL);
+  const apiKey = readOptionalEnv(process.env.SALES_AGENT_BROWSER_API_KEY);
+  return { url, apiKey, configured: Boolean(url && apiKey) };
+}
+
+export function getSalesAgentResendConfig(): {
+  apiKey: string | null;
+  from: string | null;
+  replyTo: string | null;
+  webhookSecret: string | null;
+  configured: boolean;
+} {
+  assertServerOnly("getSalesAgentResendConfig");
+  const apiKey = readOptionalEnv(process.env.SALES_AGENT_RESEND_API_KEY);
+  const from = readOptionalEnv(process.env.SALES_AGENT_EMAIL_FROM);
+  const replyTo = readOptionalEnv(process.env.SALES_AGENT_EMAIL_REPLY_TO);
+  const webhookSecret = readOptionalEnv(process.env.SALES_AGENT_RESEND_WEBHOOK_SECRET);
+  return {
+    apiKey,
+    from,
+    replyTo,
+    webhookSecret,
+    configured: Boolean(apiKey && from),
+  };
+}
+
+export function getSalesAgentWhatsAppConfig(): {
+  token: string | null;
+  phoneId: string | null;
+  configured: boolean;
+} {
+  assertServerOnly("getSalesAgentWhatsAppConfig");
+  const token = readOptionalEnv(process.env.SALES_AGENT_WHATSAPP_TOKEN);
+  const phoneId = readOptionalEnv(process.env.SALES_AGENT_WHATSAPP_PHONE_ID);
+  return { token, phoneId, configured: Boolean(token && phoneId) };
+}
+
+export function getSalesAgentUnsubscribeSecret(): string | null {
+  assertServerOnly("getSalesAgentUnsubscribeSecret");
+  return readOptionalEnv(process.env.SALES_AGENT_UNSUBSCRIBE_SECRET);
+}
+
+export function getSalesAgentCronSecret(): string | null {
+  assertServerOnly("getSalesAgentCronSecret");
+  return readOptionalEnv(process.env.CRON_SECRET);
+}
+
+export function getPublicSiteOrigin(): string | null {
+  return readOptionalEnv(process.env.NEXT_PUBLIC_SITE_URL)?.replace(/\/+$/, "") ?? null;
 }
 
 /**
@@ -61,6 +160,11 @@ export function getSalesAgentRuntimeSummary(): SalesAgentRuntimeSummary {
   const supabaseEnv = getSupabaseEnv();
   const allowlist = parseSalesAgentAdminEmails();
   const tavilyConfigured = getSalesAgentTavilyApiKey() !== null;
+  const serperConfigured = getSalesAgentSerperApiKey() !== null;
+  const braveConfigured = getSalesAgentBraveApiKey() !== null;
+  const browserProviderConfigured = getSalesAgentBrowserProviderConfig().configured;
+  const resend = getSalesAgentResendConfig();
+  const whatsapp = getSalesAgentWhatsAppConfig();
 
   return {
     supabaseConfigured: supabaseEnv.isConfigured,
@@ -68,10 +172,23 @@ export function getSalesAgentRuntimeSummary(): SalesAgentRuntimeSummary {
       (process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? "").length > 0,
     aiConfigured: getSalesAgentGroqApiKey() !== null,
     aiModel: getSalesAgentGroqModel(),
+    aiModelFast: getSalesAgentGroqFastModel(),
+    aiModelStrong: getSalesAgentGroqStrongModel(),
     adminAllowlistConfigured: allowlist.configured,
     adminAllowlistCount: allowlist.allowedEmails.size,
-    externalSearchConfigured: tavilyConfigured,
+    externalSearchConfigured: tavilyConfigured || serperConfigured || braveConfigured,
     tavilyConfigured,
+    serperConfigured,
+    braveConfigured,
+    browserProviderConfigured,
+    emailProviderConfigured: resend.configured,
+    emailProviderName: resend.configured ? "resend" : "none",
+    emailFromConfigured: resend.from !== null,
+    resendWebhookConfigured: resend.webhookSecret !== null,
+    whatsappConfigured: whatsapp.configured,
+    unsubscribeSecretConfigured: getSalesAgentUnsubscribeSecret() !== null,
+    cronSecretConfigured: getSalesAgentCronSecret() !== null,
+    linkedinMode: "compliant_manual_assisted",
     supportedDiscoveryModes: [...SUPPORTED_DISCOVERY_MODES],
     autoSendEnabled: SALES_AGENT_AUTO_SEND_ENABLED,
   };
