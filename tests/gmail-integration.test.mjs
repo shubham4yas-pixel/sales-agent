@@ -20,6 +20,9 @@ const {
   exchangeGmailAuthCode,
   refreshGmailAccessToken,
   getGmailProfile,
+  getGmailSendAsSignature,
+  htmlSignatureToPlainText,
+  bodyAlreadyContainsSignature,
   buildRawMimeMessage,
   sendGmailMessage,
   extractPlainTextFromGmailPayload,
@@ -27,6 +30,7 @@ const {
   sanitizeHeaderValue,
 } = await import("@/lib/outreach/gmail/client");
 const { matchInboundMessageToThread } = await import("@/lib/outreach/gmail/sync");
+const { runGmailReplySyncDiagnostic } = await import("@/lib/outreach/gmail/diagnostic");
 const { GMAIL_SELF_TEST_SUBJECT, sendGmailSelfTestEmail } = await import(
   "@/lib/outreach/gmail/test-email"
 );
@@ -135,8 +139,9 @@ test("OAuth token exchange, refresh revocation detection, and profile email chec
 
 test("MIME builder prevents header injection, encodes UTF-8 subjects, and adds threading/unsubscribe headers", () => {
   assert.equal(sanitizeHeaderValue("Hello\r\nBcc: evil@attacker.com"), "Hello Bcc: evil@attacker.com");
-  const rawB64 = buildRawMimeMessage({
+  const built = buildRawMimeMessage({
     from: "info.clientweb@gmail.com",
+    fromDisplayName: "ClientWeb Team",
     to: "founder@brand.in",
     subject: "Quick idea — Comet’s WhatsApp\r\nBcc: injected@bad.test",
     body: "Hi Utkarsh,\nWanted to share a quick idea.",
@@ -145,8 +150,9 @@ test("MIME builder prevents header injection, encodes UTF-8 subjects, and adds t
     references: "<msg1@mail.gmail.com>",
     unsubscribeUrl: "https://sales-agent-ochre-omega.vercel.app/api/unsubscribe?token=abc",
   });
-  const decoded = Buffer.from(rawB64, "base64url").toString("utf8");
-  assert.ok(decoded.includes("From: info.clientweb@gmail.com\r\n"));
+  const decoded = Buffer.from(built.raw, "base64url").toString("utf8");
+  assert.equal(built.signatureAppended, false);
+  assert.ok(decoded.includes('From: "ClientWeb Team" <info.clientweb@gmail.com>\r\n'));
   assert.ok(decoded.includes("To: founder@brand.in\r\n"));
   assert.ok(decoded.includes("Subject: =?UTF-8?B?"));
   assert.ok(!decoded.includes("\r\nBcc:"));
@@ -154,6 +160,154 @@ test("MIME builder prevents header injection, encodes UTF-8 subjects, and adds t
   assert.ok(decoded.includes("References: <msg1@mail.gmail.com>\r\n"));
   assert.ok(decoded.includes("List-Unsubscribe: <https://sales-agent-ochre-omega.vercel.app/api/unsubscribe?token=abc>"));
   assert.ok(decoded.includes("List-Unsubscribe-Post: List-Unsubscribe=One-Click"));
+});
+
+test("Gmail signature retrieval is read-only, preserves HTML + plain text, and avoids duplicate signatures", async () => {
+  const htmlSig = '<div><b>Best regards,</b><br>ClientWeb<br><a href="https://clientweb.example">Visit site</a></div>';
+  const plainSig = htmlSignatureToPlainText(htmlSig);
+  assert.ok(plainSig.includes("Best regards,"));
+  assert.ok(plainSig.includes("ClientWeb"));
+  assert.ok(plainSig.includes("Visit site (https://clientweb.example)"));
+
+  let methodUsed = null;
+  const sigRes = await getGmailSendAsSignature("tok", "info.clientweb@gmail.com", async (url, init) => {
+    methodUsed = init?.method;
+    assert.ok(String(url).includes("/settings/sendAs/info.clientweb%40gmail.com"));
+    return new Response(
+      JSON.stringify({
+        sendAsEmail: "info.clientweb@gmail.com",
+        displayName: "ClientWeb",
+        signature: htmlSig,
+        isPrimary: true,
+      }),
+      { status: 200 },
+    );
+  });
+  assert.equal(methodUsed, "GET", "Must never modify Gmail signature settings");
+  assert.equal(sigRes.ok, true);
+  assert.equal(sigRes.signature.htmlSignature, htmlSig);
+  assert.equal(sigRes.signature.displayName, "ClientWeb");
+
+  // Multipart HTML + plain-text MIME output with signature appended once
+  const mp = buildRawMimeMessage({
+    from: "info.clientweb@gmail.com",
+    to: "founder@brand.in",
+    subject: "Hello",
+    body: "Hi <script>alert(1)</script> team",
+    htmlSignature: htmlSig,
+    plainSignature: plainSig,
+  });
+  assert.equal(mp.signatureAppended, true);
+  const mpText = Buffer.from(mp.raw, "base64url").toString("utf8");
+  assert.ok(mpText.includes("Content-Type: multipart/alternative;"));
+  assert.ok(mpText.includes("Content-Type: text/plain; charset=UTF-8"));
+  assert.ok(mpText.includes("Content-Type: text/html; charset=UTF-8"));
+  assert.ok(mpText.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "Body HTML must be escaped");
+  assert.ok(mpText.includes(htmlSig), "Exact Gmail HTML signature must be preserved");
+  assert.ok(mpText.includes("-- \r\nBest regards,"), "Plain-text signature delimiter expected");
+
+  // Duplicate signature prevention in follow-ups/replies
+  const alreadySignedBody = "Thanks for replying!\n\nBest regards,\nClientWeb\nVisit site (https://clientweb.example)";
+  assert.equal(bodyAlreadyContainsSignature(alreadySignedBody, plainSig, htmlSig), true);
+  const deduped = buildRawMimeMessage({
+    from: "info.clientweb@gmail.com",
+    to: "founder@brand.in",
+    subject: "Re: Hello",
+    body: alreadySignedBody,
+    htmlSignature: htmlSig,
+    plainSignature: plainSig,
+  });
+  assert.equal(deduped.signatureAppended, false);
+});
+
+test("Isolated reply-sync diagnostic verifies History API and detects replies on test thread without DB side effects", async () => {
+  // Reject malformed thread ID
+  const bad = await runGmailReplySyncDiagnostic({
+    businessId: "biz-1",
+    adminUserId: "admin-1",
+    testThreadId: "../../evil?x=1",
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.threadLookupStatus, "invalid_id");
+
+  const diag = await runGmailReplySyncDiagnostic({
+    businessId: "biz-1",
+    adminUserId: "admin-1",
+    testThreadId: "thr_self_test_1",
+    tokenGetterFn: async () => ({
+      ok: true,
+      accessToken: "fake-acc",
+      gmailAddress: "info.clientweb@gmail.com",
+      lastHistoryId: "2723",
+      connection: {
+        id: "gc-1",
+        business_id: "biz-1",
+        gmail_address: "info.clientweb@gmail.com",
+        last_history_id: "2723",
+      },
+    }),
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.endsWith("/profile")) {
+        return new Response(JSON.stringify({ emailAddress: "info.clientweb@gmail.com", historyId: "2740" }), { status: 200 });
+      }
+      if (u.includes("/history?")) {
+        return new Response(
+          JSON.stringify({
+            historyId: "2740",
+            history: [{ messagesAdded: [{ message: { id: "gm_reply_2" } }] }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("/threads/thr_self_test_1")) {
+        return new Response(
+          JSON.stringify({
+            id: "thr_self_test_1",
+            messages: [
+              {
+                id: "gm_self_1",
+                threadId: "thr_self_test_1",
+                labelIds: ["SENT"],
+                payload: { headers: [{ name: "From", value: "info.clientweb@gmail.com" }] },
+              },
+              {
+                id: "gm_reply_2",
+                threadId: "thr_self_test_1",
+                labelIds: ["INBOX"],
+                internalDate: String(Date.now()),
+                payload: {
+                  headers: [
+                    { name: "From", value: "Shubham <owner@example.com>" },
+                    { name: "Subject", value: "Re: SalesAgent Gmail Integration Test" },
+                  ],
+                  mimeType: "text/plain",
+                  body: {
+                    data: Buffer.from("Got the test email!\n\nOn Sun wrote:\n> old", "utf8").toString("base64url"),
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("unexpected", { status: 404 });
+    },
+  });
+
+  assert.equal(diag.ok, true);
+  assert.equal(diag.historyApiStatus, "ok");
+  assert.equal(diag.historyAddedMessageCount, 1);
+  assert.equal(diag.storedHistoryId, "2723");
+  assert.equal(diag.currentProfileHistoryId, "2740");
+  assert.equal(diag.threadLookupStatus, "found");
+  assert.equal(diag.totalMessagesInThread, 2);
+  assert.equal(diag.inboundRepliesDetected, true);
+  assert.equal(diag.replies.length, 1);
+  assert.equal(diag.replies[0].from, "owner@example.com");
+  assert.equal(diag.replies[0].snippet, "Got the test email!");
+  assert.equal(diag.sideEffects, "none_read_only");
 });
 
 test("sendGmailMessage captures messageId/threadId/Message-ID and retries transient 429", async () => {
@@ -632,10 +786,23 @@ test("Gmail self-test requires confirmation, sends labelled email, and touches z
         messageId: "gm_test_1",
         threadId: "thr_test_1",
         rfcMessageId: "<test-1@mail.gmail.com>",
+        signatureAppended: true,
       };
     },
+    signatureGetterFn: async () => ({
+      ok: true,
+      signature: {
+        sendAsEmail: "info.clientweb@gmail.com",
+        displayName: "ClientWeb",
+        htmlSignature: "<div><b>ClientWeb</b></div>",
+        plainTextSignature: "ClientWeb",
+        isPrimary: true,
+      },
+    }),
   });
   assert.equal(ok.ok, true);
+  assert.equal(ok.signatureApplied, true);
+  assert.equal(sentPayload.htmlSignature, "<div><b>ClientWeb</b></div>");
   assert.equal(ok.subject, "SalesAgent Gmail Integration Test");
   assert.equal(ok.recipient, "owner@example.com");
   assert.equal(ok.sender, "info.clientweb@gmail.com");

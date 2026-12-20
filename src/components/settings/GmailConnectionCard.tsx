@@ -14,8 +14,42 @@ interface SelfTestResult {
   sender: string | null;
   gmailMessageId: string | null;
   gmailThreadId: string | null;
+  signatureApplied?: boolean;
+  signatureStatus?: string;
   testedAt: string;
   auditRecorded?: "agent_logs" | "server_log";
+  message: string;
+}
+
+interface SignatureCheckResult {
+  ok: boolean;
+  gmailAddress?: string;
+  displayName?: string | null;
+  configured?: boolean;
+  hasHtmlFormatting?: boolean;
+  plainTextPreview?: string | null;
+  error?: string;
+}
+
+interface DiagnosticResult {
+  ok: boolean;
+  checkedAt: string;
+  gmailAddress: string | null;
+  storedHistoryId: string | null;
+  currentProfileHistoryId: string | null;
+  historyApiStatus: string;
+  historyAddedMessageCount: number;
+  testThreadId: string | null;
+  threadLookupStatus: string;
+  totalMessagesInThread: number;
+  inboundRepliesDetected: boolean;
+  replies: Array<{
+    gmailMessageId: string;
+    from: string;
+    subject: string | null;
+    receivedAt: string | null;
+    snippet: string;
+  }>;
   message: string;
 }
 
@@ -78,6 +112,9 @@ export function GmailConnectionCard({
   const [testRecipient, setTestRecipient] = useState(adminEmail ?? "");
   const [testConfirmed, setTestConfirmed] = useState(false);
   const [testResult, setTestResult] = useState<SelfTestResult | null>(null);
+  const [signatureInfo, setSignatureInfo] = useState<SignatureCheckResult | null>(null);
+  const [diagnosticThreadId, setDiagnosticThreadId] = useState("");
+  const [diagnosticResult, setDiagnosticResult] = useState<DiagnosticResult | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const canConnect =
@@ -182,12 +219,62 @@ export function GmailConnectionCard({
           setTestResult(json);
           setFeedback(json.message);
           setTestConfirmed(false);
+          if (json.gmailThreadId) setDiagnosticThreadId(json.gmailThreadId);
         } else {
           setTestResult(json.subject ? json : null);
           setError(json.message || json.error || "Gmail self-test failed.");
         }
       } catch {
         setError("Network error while sending Gmail self-test email.");
+      }
+    });
+  }
+
+  function handleCheckSignature() {
+    if (!businessId) return;
+    setError(null);
+    setFeedback(null);
+    startTransition(async () => {
+      try {
+        const res = await fetch(
+          `/api/integrations/gmail/signature?businessId=${encodeURIComponent(businessId)}`,
+          { cache: "no-store" },
+        );
+        const json = (await res.json()) as SignatureCheckResult;
+        setSignatureInfo(json);
+        if (!res.ok || !json.ok) {
+          setError(json.error ?? "Unable to check Gmail signature.");
+        }
+      } catch {
+        setError("Network error while checking Gmail signature.");
+      }
+    });
+  }
+
+  function handleRunSyncDiagnostic() {
+    if (!businessId) return;
+    setError(null);
+    setFeedback(null);
+    setDiagnosticResult(null);
+    startTransition(async () => {
+      try {
+        const res = await fetch("/api/integrations/gmail/sync-diagnostic", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            businessId,
+            testThreadId: diagnosticThreadId.trim() || null,
+          }),
+        });
+        const json = (await res.json()) as DiagnosticResult & { error?: string };
+        setDiagnosticResult(json.checkedAt ? json : null);
+        if (res.ok && json.ok) {
+          setFeedback(json.message);
+        } else {
+          setError(json.message || json.error || "Reply-sync diagnostic failed.");
+        }
+      } catch {
+        setError("Network error while running reply-sync diagnostic.");
       }
     });
   }
@@ -355,6 +442,51 @@ export function GmailConnectionCard({
 
       {status.connected ? (
         <div className="space-y-3 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/40 p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-semibold text-[var(--sa-ink)]">Gmail Signature (Read-Only)</h3>
+              <p className="mt-0.5 text-[var(--sa-muted)]">
+                Automatically fetched via the existing <code className="font-mono">gmail.readonly</code> scope and appended to outgoing emails and follow-ups (preserving HTML + plain text and avoiding duplicates). Never modifies Gmail settings.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={handleCheckSignature}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--sa-border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--sa-ink)] hover:bg-[var(--sa-surface-subtle)] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Check Signature</span>
+            </button>
+          </div>
+          {signatureInfo ? (
+            <div className="rounded-lg border border-[var(--sa-border)] bg-[var(--sa-canvas)] p-3">
+              {signatureInfo.ok && signatureInfo.configured ? (
+                <>
+                  <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                    Signature found ({signatureInfo.hasHtmlFormatting ? "HTML + plain text" : "plain text"})
+                    {signatureInfo.displayName ? ` · From name: ${signatureInfo.displayName}` : ""}
+                  </p>
+                  {signatureInfo.plainTextPreview ? (
+                    <pre className="mt-2 whitespace-pre-wrap font-sans text-[11px] text-[var(--sa-ink-secondary)]">
+                      {signatureInfo.plainTextPreview}
+                    </pre>
+                  ) : null}
+                </>
+              ) : signatureInfo.ok ? (
+                <p className="text-[var(--sa-muted)]">
+                  No signature is currently configured in Gmail settings for {signatureInfo.gmailAddress}.
+                </p>
+              ) : (
+                <p className="text-rose-600 dark:text-rose-300">{signatureInfo.error}</p>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {status.connected ? (
+        <div className="space-y-3 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/40 p-4 text-xs">
           <div>
             <h3 className="font-semibold text-[var(--sa-ink)]">Gmail Self-Test</h3>
             <p className="mt-0.5 text-[var(--sa-muted)]">
@@ -416,9 +548,75 @@ export function GmailConnectionCard({
                   Gmail msg: {testResult.gmailMessageId} · thread: {testResult.gmailThreadId}
                 </div>
               ) : null}
+              {testResult.ok ? (
+                <div>
+                  Signature: {testResult.signatureApplied ? "Applied (Gmail HTML + plain text)" : testResult.signatureStatus ?? "not applied"}
+                </div>
+              ) : null}
               <div>
                 At: {new Date(testResult.testedAt).toLocaleString()} · Recorded in:{" "}
                 {testResult.auditRecorded === "agent_logs" ? "sales_agent_logs" : "server log"} (no prospect event)
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {status.connected ? (
+        <div className="space-y-3 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/40 p-4 text-xs">
+          <div>
+            <h3 className="font-semibold text-[var(--sa-ink)]">Reply-Sync Diagnostic (Isolated &amp; Read-Only)</h3>
+            <p className="mt-0.5 text-[var(--sa-muted)]">
+              Verifies Gmail History API access and optionally inspects a specific test thread for inbound replies without reading or modifying any prospect, campaign, outreach draft, activity, or follow-up record.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              value={diagnosticThreadId}
+              onChange={(e) => setDiagnosticThreadId(e.target.value)}
+              placeholder="Optional Gmail test thread ID (auto-filled after self-test)"
+              className="flex-1 rounded-lg border border-[var(--sa-border)] bg-[var(--sa-canvas)] px-3 py-2 font-mono text-xs text-[var(--sa-ink)]"
+            />
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={handleRunSyncDiagnostic}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--sa-border-strong)] bg-[var(--sa-surface)] px-3.5 py-2 text-xs font-medium text-[var(--sa-ink)] hover:bg-[var(--sa-surface-subtle)] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Run Reply-Sync Diagnostic</span>
+            </button>
+          </div>
+          {diagnosticResult ? (
+            <div
+              className={`space-y-1.5 rounded-lg border px-3 py-2.5 font-mono text-[11px] ${
+                diagnosticResult.ok
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+              }`}
+            >
+              <div>
+                History API: {diagnosticResult.historyApiStatus.toUpperCase()} (added:{" "}
+                {diagnosticResult.historyAddedMessageCount}) · stored historyId:{" "}
+                {diagnosticResult.storedHistoryId ?? "none"} · current:{" "}
+                {diagnosticResult.currentProfileHistoryId ?? "n/a"}
+              </div>
+              {diagnosticResult.testThreadId ? (
+                <div>
+                  Thread {diagnosticResult.testThreadId}: {diagnosticResult.threadLookupStatus} ·
+                  messages: {diagnosticResult.totalMessagesInThread} · inbound reply detected:{" "}
+                  {diagnosticResult.inboundRepliesDetected ? "YES" : "NO"}
+                </div>
+              ) : null}
+              {diagnosticResult.replies.map((r) => (
+                <div key={r.gmailMessageId} className="rounded border border-emerald-500/20 bg-[var(--sa-canvas)] p-2 text-[var(--sa-ink-secondary)]">
+                  <div>From: {r.from} · {r.subject ?? "(no subject)"}</div>
+                  <div className="mt-0.5 font-sans">“{r.snippet}”</div>
+                </div>
+              ))}
+              <div className="font-sans text-[10px] opacity-90">
+                Side effects: none (read-only diagnostic).
               </div>
             </div>
           ) : null}

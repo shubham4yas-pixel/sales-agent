@@ -3,7 +3,7 @@ import { getSalesAgentResendConfig } from "@/lib/config/env";
 import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities";
 import type { Database, JsonValue } from "@/types/database";
 import { sendEmailViaResend } from "./email-provider";
-import { sendGmailMessage } from "./gmail/client";
+import { getGmailSendAsSignature, sendGmailMessage } from "./gmail/client";
 import { getSafeGmailConnectionStatus, getValidGmailAccessToken } from "./gmail/store";
 import { isContactSuppressed } from "./suppression";
 import { buildUnsubscribeUrl } from "./unsubscribe";
@@ -53,6 +53,7 @@ export async function dispatchApprovedDraft(input: {
   followUpDays?: number;
   emailSenderFn?: typeof sendEmailViaResend;
   gmailSenderFn?: typeof sendGmailMessage;
+  gmailSignatureGetterFn?: typeof getGmailSendAsSignature;
   gmailTokenGetterFn?: typeof getValidGmailAccessToken;
 }): Promise<DispatchApprovedDraftResult> {
   const { supabase } = input;
@@ -186,6 +187,7 @@ export async function dispatchApprovedDraft(input: {
   let gmailThreadId: string | null = null;
   let rfcMessageId: string | null = null;
   let senderEmail: string | null = null;
+  let signatureAppended = false;
   let deliveryStatus: "sent" | "manual_sent" = "manual_sent";
   let providerName: "gmail" | "resend" | "linkedin_manual" | "manual" =
     draft.channel === "linkedin" ? "linkedin_manual" : "manual";
@@ -261,13 +263,32 @@ export async function dispatchApprovedDraft(input: {
         }
       }
 
+      // Fetch the user's configured Gmail send-as signature read-only (covered by existing gmail.readonly scope)
+      const sigGetter = input.gmailSignatureGetterFn ?? getGmailSendAsSignature;
+      let htmlSignature: string | null = null;
+      let plainSignature: string | null = null;
+      let fromDisplayName: string | null = null;
+      try {
+        const sigRes = await sigGetter(tokenRes.accessToken, tokenRes.gmailAddress);
+        if (sigRes.ok) {
+          htmlSignature = sigRes.signature.htmlSignature;
+          plainSignature = sigRes.signature.plainTextSignature;
+          fromDisplayName = sigRes.signature.displayName;
+        }
+      } catch {
+        // Non-fatal: continue sending without modifying Gmail settings
+      }
+
       const gmailSender = input.gmailSenderFn ?? sendGmailMessage;
       const sendRes = await gmailSender({
         accessToken: tokenRes.accessToken,
         from: tokenRes.gmailAddress,
+        fromDisplayName,
         to: targetEmail,
         subject,
         text: draft.body,
+        plainSignature,
+        htmlSignature,
         replyTo: tokenRes.gmailAddress,
         threadId: priorThreadId,
         inReplyTo: priorRfcMessageId,
@@ -288,6 +309,7 @@ export async function dispatchApprovedDraft(input: {
       gmailThreadId = sendRes.threadId;
       rfcMessageId = sendRes.rfcMessageId;
       senderEmail = tokenRes.gmailAddress;
+      signatureAppended = sendRes.signatureAppended;
       deliveryStatus = "sent";
       providerName = "gmail";
     } else {
@@ -445,6 +467,7 @@ export async function dispatchApprovedDraft(input: {
       gmail_thread_id: gmailThreadId,
       rfc_message_id: rfcMessageId,
       sender_email: senderEmail,
+      signature_applied: signatureAppended,
       recipient: targetEmail,
       idempotency_key: idempotencyKey,
     } as unknown as JsonValue,

@@ -204,58 +204,372 @@ export async function getGmailProfile(
   }
 }
 
+export interface GmailSendAsSignature {
+  sendAsEmail: string;
+  displayName: string | null;
+  htmlSignature: string | null;
+  plainTextSignature: string | null;
+  isPrimary: boolean;
+}
+
+function decodeHtmlEntitiesBasic(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    });
+}
+
+export function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 /**
- * Builds an RFC 2822 UTF-8 plain-text MIME message encoded in base64url
- * for the official Gmail API `users.messages.send` endpoint.
- * All headers are strictly sanitized against CRLF injection.
+ * Safely converts an HTML Gmail signature to clean readable plain text while
+ * preserving line breaks and distinct link URLs.
+ */
+export function htmlSignatureToPlainText(html: string): string {
+  if (!html || !html.trim()) return "";
+  let s = html
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+
+  // Convert anchor tags preserving distinct href URLs
+  s = s.replace(/<a\s+[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+    const cleanText = decodeHtmlEntitiesBasic(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    const cleanHref = decodeHtmlEntitiesBasic(href).trim();
+    if (!cleanHref || /^(javascript|data):/i.test(cleanHref)) return cleanText;
+    if (/^mailto:/i.test(cleanHref)) {
+      const addr = cleanHref.slice(7);
+      return cleanText && cleanText.toLowerCase() !== addr.toLowerCase() ? `${cleanText} (${addr})` : addr;
+    }
+    if (!cleanText || cleanText === cleanHref || cleanText.replace(/^https?:\/\//i, "") === cleanHref.replace(/^https?:\/\//i, "")) {
+      return cleanText || cleanHref;
+    }
+    return `${cleanText} (${cleanHref})`;
+  });
+
+  s = s
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:div|p|tr|li|h[1-6])>/gi, "\n")
+    .replace(/<(?:div|p|tr|li|h[1-6])[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+
+  s = decodeHtmlEntitiesBasic(s)
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return s;
+}
+
+/**
+ * Converts a plain-text email body into safe HTML preserving paragraphs and line breaks.
+ * Escapes all user/content HTML characters to prevent injection.
+ */
+export function plainBodyToHtml(text: string): string {
+  const normalized = text.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+  return normalized
+    .split(/\n{2,}/)
+    .map((para) => `<p style="margin:0 0 12px 0;">${escapeHtml(para).replace(/\n/g, "<br>")}</p>`)
+    .join("\n");
+}
+
+function normalizeForSignatureMatch(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Checks whether an outgoing email body already contains the configured signature
+ * (or a standard Gmail signature block) so threaded follow-ups/replies never duplicate it.
+ */
+export function bodyAlreadyContainsSignature(
+  plainBody: string,
+  plainSignature: string | null | undefined,
+  htmlSignature: string | null | undefined,
+): boolean {
+  if (/class=["'][^"']*gmail_signature[^"']*["']/i.test(plainBody)) return true;
+  if (/(?:^|\n)--\s*\n/.test(plainBody.replace(/\r\n/g, "\n"))) return true;
+
+  const candidatePlain =
+    plainSignature?.trim() || (htmlSignature ? htmlSignatureToPlainText(htmlSignature) : "");
+  if (!candidatePlain) return false;
+
+  const normalizedBody = normalizeForSignatureMatch(plainBody);
+  const meaningfulLines = candidatePlain
+    .split("\n")
+    .map((l) => normalizeForSignatureMatch(l))
+    .filter((l) => l.length >= 6);
+
+  if (meaningfulLines.length === 0) return false;
+
+  const normalizedFullSig = normalizeForSignatureMatch(candidatePlain);
+  if (normalizedFullSig.length >= 10 && normalizedBody.includes(normalizedFullSig)) {
+    return true;
+  }
+
+  // Match if at least 2 distinct signature lines (or the sole long line) already appear
+  const hits = meaningfulLines.filter((line) => normalizedBody.includes(line));
+  if (meaningfulLines.length === 1 && hits.length === 1 && meaningfulLines[0].length >= 12) {
+    return true;
+  }
+  return hits.length >= 2;
+}
+
+/**
+ * Retrieves the configured Gmail send-as signature strictly via read-only GET.
+ * Supported under the ALREADY-GRANTED `https://www.googleapis.com/auth/gmail.readonly` scope.
+ * Never modifies the user's Gmail settings or signature.
+ */
+export async function getGmailSendAsSignature(
+  accessToken: string,
+  sendAsEmail: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<
+  | { ok: true; signature: GmailSendAsSignature }
+  | { ok: false; status: number; message: string }
+> {
+  const target = sendAsEmail.trim().toLowerCase();
+  try {
+    const directRes = await fetchImpl(
+      `${GMAIL_API_BASE}/settings/sendAs/${encodeURIComponent(target)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8_000),
+      },
+    );
+
+    if (directRes.ok) {
+      const json = (await directRes.json()) as {
+        sendAsEmail?: string;
+        displayName?: string;
+        signature?: string;
+        isPrimary?: boolean;
+      };
+      const htmlSig = typeof json.signature === "string" && json.signature.trim()
+        ? json.signature.trim()
+        : null;
+      return {
+        ok: true,
+        signature: {
+          sendAsEmail: (json.sendAsEmail ?? target).trim().toLowerCase(),
+          displayName: json.displayName?.trim() || null,
+          htmlSignature: htmlSig,
+          plainTextSignature: htmlSig ? htmlSignatureToPlainText(htmlSig) || null : null,
+          isPrimary: Boolean(json.isPrimary),
+        },
+      };
+    }
+
+    // Fallback to sendAs list if direct lookup didn't match alias casing
+    if (directRes.status === 404) {
+      const listRes = await fetchImpl(`${GMAIL_API_BASE}/settings/sendAs`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (listRes.ok) {
+        const listJson = (await listRes.json()) as {
+          sendAs?: Array<{
+            sendAsEmail?: string;
+            displayName?: string;
+            signature?: string;
+            isPrimary?: boolean;
+          }>;
+        };
+        const entries = listJson.sendAs ?? [];
+        const picked =
+          entries.find((e) => e.sendAsEmail?.toLowerCase() === target) ??
+          entries.find((e) => e.isPrimary) ??
+          entries[0];
+        if (picked) {
+          const htmlSig = typeof picked.signature === "string" && picked.signature.trim()
+            ? picked.signature.trim()
+            : null;
+          return {
+            ok: true,
+            signature: {
+              sendAsEmail: (picked.sendAsEmail ?? target).trim().toLowerCase(),
+              displayName: picked.displayName?.trim() || null,
+              htmlSignature: htmlSig,
+              plainTextSignature: htmlSig ? htmlSignatureToPlainText(htmlSig) || null : null,
+              isPrimary: Boolean(picked.isPrimary),
+            },
+          };
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      status: directRes.status,
+      message: `Unable to read Gmail signature (HTTP ${directRes.status}).`,
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      message: "Network error reading Gmail signature.",
+    };
+  }
+}
+
+function formatFromHeader(email: string, displayName?: string | null): string {
+  const cleanEmail = sanitizeHeaderValue(email);
+  if (!displayName?.trim()) return cleanEmail;
+  const cleanName = sanitizeHeaderValue(displayName).replace(/["\\<>]/g, "");
+  if (!cleanName) return cleanEmail;
+  const encoded = /^[\x20-\x7E]*$/.test(cleanName)
+    ? `"${cleanName}"`
+    : encodeMimeHeaderWord(cleanName);
+  return `${encoded} <${cleanEmail}>`;
+}
+
+/**
+ * Builds an RFC 2822 UTF-8 MIME message encoded in base64url for the official
+ * Gmail API `users.messages.send` endpoint.
+ * - Strictly sanitizes headers against CRLF injection.
+ * - Appends Gmail signature cleanly (avoiding duplicates in threaded replies/follow-ups).
+ * - Uses `multipart/alternative` (both `text/plain` and `text/html`) whenever an HTML
+ *   signature or HTML body is present, preserving exact Gmail formatting.
  */
 export function buildRawMimeMessage(input: {
   from: string;
+  fromDisplayName?: string | null;
   to: string;
   subject: string;
   body: string;
+  htmlBody?: string | null;
+  plainSignature?: string | null;
+  htmlSignature?: string | null;
   replyTo?: string | null;
   inReplyTo?: string | null;
   references?: string | null;
   unsubscribeUrl?: string | null;
-}): string {
-  const from = sanitizeHeaderValue(input.from);
+}): { raw: string; signatureAppended: boolean } {
+  const from = formatFromHeader(input.from, input.fromDisplayName);
   const to = sanitizeHeaderValue(input.to);
   if (!EMAIL_PATTERN.test(to)) {
     throw new Error("Invalid recipient email address.");
   }
 
-  const lines: string[] = [
+  const alreadySigned = bodyAlreadyContainsSignature(
+    input.body,
+    input.plainSignature,
+    input.htmlSignature,
+  );
+  const cleanHtmlSig = !alreadySigned && input.htmlSignature?.trim() ? input.htmlSignature.trim() : null;
+  const cleanPlainSig =
+    !alreadySigned
+      ? input.plainSignature?.trim() || (cleanHtmlSig ? htmlSignatureToPlainText(cleanHtmlSig) : null)
+      : null;
+  const signatureAppended = Boolean(cleanHtmlSig || cleanPlainSig);
+
+  const plainParts: string[] = [input.body.trim()];
+  if (cleanPlainSig) {
+    plainParts.push(`-- \n${cleanPlainSig}`);
+  }
+  if (input.unsubscribeUrl?.trim()) {
+    plainParts.push(`---\nTo opt out of future emails: ${input.unsubscribeUrl.trim()}`);
+  }
+  const finalPlain = plainParts.join("\n\n").replace(/\r?\n/g, "\r\n");
+
+  const useMultipart = Boolean(cleanHtmlSig || input.htmlBody?.trim());
+
+  const headers: string[] = [
     `From: ${from}`,
     `To: ${to}`,
     `Subject: ${encodeMimeHeaderWord(input.subject)}`,
     `MIME-Version: 1.0`,
-    `Content-Type: text/plain; charset=UTF-8`,
-    `Content-Transfer-Encoding: 8bit`,
   ];
 
   if (input.replyTo && EMAIL_PATTERN.test(input.replyTo.trim())) {
-    lines.push(`Reply-To: ${sanitizeHeaderValue(input.replyTo)}`);
+    headers.push(`Reply-To: ${sanitizeHeaderValue(input.replyTo)}`);
   }
   if (input.inReplyTo?.trim()) {
     const cleanRef = sanitizeHeaderValue(input.inReplyTo);
-    lines.push(`In-Reply-To: ${cleanRef}`);
-    lines.push(`References: ${sanitizeHeaderValue(input.references || cleanRef)}`);
+    headers.push(`In-Reply-To: ${cleanRef}`);
+    headers.push(`References: ${sanitizeHeaderValue(input.references || cleanRef)}`);
   }
   if (input.unsubscribeUrl?.trim()) {
     const cleanUrl = sanitizeHeaderValue(input.unsubscribeUrl);
     if (/^https?:\/\//i.test(cleanUrl)) {
-      lines.push(`List-Unsubscribe: <${cleanUrl}>`);
-      lines.push(`List-Unsubscribe-Post: List-Unsubscribe=One-Click`);
+      headers.push(`List-Unsubscribe: <${cleanUrl}>`);
+      headers.push(`List-Unsubscribe-Post: List-Unsubscribe=One-Click`);
     }
   }
 
-  const bodyText = input.unsubscribeUrl?.trim()
-    ? `${input.body.trim()}\n\n---\nTo opt out of future emails: ${input.unsubscribeUrl.trim()}`
-    : input.body.trim();
+  if (!useMultipart) {
+    headers.push(`Content-Type: text/plain; charset=UTF-8`);
+    headers.push(`Content-Transfer-Encoding: 8bit`);
+    const raw = `${headers.join("\r\n")}\r\n\r\n${finalPlain}`;
+    return { raw: Buffer.from(raw, "utf8").toString("base64url"), signatureAppended };
+  }
 
-  const raw = `${lines.join("\r\n")}\r\n\r\n${bodyText.replace(/\r?\n/g, "\r\n")}`;
-  return Buffer.from(raw, "utf8").toString("base64url");
+  const boundary = `sa_alt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+
+  const htmlSegments: string[] = [
+    input.htmlBody?.trim() || plainBodyToHtml(input.body),
+  ];
+  if (cleanHtmlSig) {
+    htmlSegments.push(
+      `<div dir="ltr" class="gmail_signature" data-sa-signature="true" style="margin-top:16px;">${cleanHtmlSig}</div>`,
+    );
+  }
+  if (input.unsubscribeUrl?.trim()) {
+    const safeUrl = escapeHtml(sanitizeHeaderValue(input.unsubscribeUrl));
+    htmlSegments.push(
+      `<hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0 12px 0;">` +
+        `<p style="font-size:12px;color:#6b7280;margin:0;">To opt out of future emails: <a href="${safeUrl}">${safeUrl}</a></p>`,
+    );
+  }
+  const finalHtml = `<!DOCTYPE html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#111827;">\n${htmlSegments.join("\n")}\n</body></html>`;
+
+  const multipart = [
+    ...headers,
+    "",
+    `--${boundary}`,
+    `Content-Type: text/plain; charset=UTF-8`,
+    `Content-Transfer-Encoding: 8bit`,
+    "",
+    finalPlain,
+    "",
+    `--${boundary}`,
+    `Content-Type: text/html; charset=UTF-8`,
+    `Content-Transfer-Encoding: 8bit`,
+    "",
+    finalHtml.replace(/\r?\n/g, "\r\n"),
+    "",
+    `--${boundary}--`,
+  ].join("\r\n");
+
+  return {
+    raw: Buffer.from(multipart, "utf8").toString("base64url"),
+    signatureAppended,
+  };
 }
 
 export type GmailSendResult =
@@ -265,6 +579,7 @@ export type GmailSendResult =
       messageId: string;
       threadId: string;
       rfcMessageId: string | null;
+      signatureAppended: boolean;
     }
   | {
       ok: false;
@@ -277,9 +592,13 @@ export type GmailSendResult =
 export async function sendGmailMessage(input: {
   accessToken: string;
   from: string;
+  fromDisplayName?: string | null;
   to: string;
   subject: string;
   text: string;
+  htmlBody?: string | null;
+  plainSignature?: string | null;
+  htmlSignature?: string | null;
   replyTo?: string | null;
   threadId?: string | null;
   inReplyTo?: string | null;
@@ -298,13 +617,17 @@ export async function sendGmailMessage(input: {
     };
   }
 
-  let raw: string;
+  let built: { raw: string; signatureAppended: boolean };
   try {
-    raw = buildRawMimeMessage({
+    built = buildRawMimeMessage({
       from: input.from,
+      fromDisplayName: input.fromDisplayName,
       to: recipient,
       subject: input.subject,
       body: input.text,
+      htmlBody: input.htmlBody,
+      plainSignature: input.plainSignature,
+      htmlSignature: input.htmlSignature,
       replyTo: input.replyTo,
       inReplyTo: input.inReplyTo,
       references: input.references,
@@ -321,7 +644,7 @@ export async function sendGmailMessage(input: {
   }
 
   const fetchImpl = input.fetchImpl ?? fetch;
-  const payload: { raw: string; threadId?: string } = { raw };
+  const payload: { raw: string; threadId?: string } = { raw: built.raw };
   if (input.threadId?.trim()) {
     payload.threadId = input.threadId.trim();
   }
@@ -424,6 +747,7 @@ export async function sendGmailMessage(input: {
         messageId: json.id,
         threadId: json.threadId,
         rfcMessageId,
+        signatureAppended: built.signatureAppended,
       };
     } catch {
       if (attempt === 0) continue;

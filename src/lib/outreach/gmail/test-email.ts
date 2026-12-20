@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { Database, JsonValue } from "@/types/database";
-import { sendGmailMessage } from "./client";
+import { getGmailSendAsSignature, sendGmailMessage } from "./client";
 import { getValidGmailAccessToken } from "./store";
 
 export const GMAIL_SELF_TEST_SUBJECT = "SalesAgent Gmail Integration Test";
@@ -16,6 +16,8 @@ export interface GmailSelfTestResult {
   sender: string | null;
   gmailMessageId: string | null;
   gmailThreadId: string | null;
+  signatureApplied: boolean;
+  signatureStatus: "applied" | "already_present_or_empty" | "unavailable";
   testedAt: string;
   auditRecorded: "agent_logs" | "server_log";
   message: string;
@@ -80,6 +82,7 @@ export async function sendGmailSelfTestEmail(input: {
   confirmed: boolean;
   adminSupabaseOverride?: SupabaseClient<Database> | null;
   tokenGetterFn?: typeof getValidGmailAccessToken;
+  signatureGetterFn?: typeof getGmailSendAsSignature;
   gmailSenderFn?: typeof sendGmailMessage;
 }): Promise<GmailSelfTestResult> {
   const testedAt = new Date().toISOString();
@@ -93,6 +96,8 @@ export async function sendGmailSelfTestEmail(input: {
       sender: null,
       gmailMessageId: null,
       gmailThreadId: null,
+      signatureApplied: false,
+      signatureStatus: "unavailable",
       testedAt,
       auditRecorded: "server_log",
       errorCode: "confirmation_required",
@@ -108,6 +113,8 @@ export async function sendGmailSelfTestEmail(input: {
       sender: null,
       gmailMessageId: null,
       gmailThreadId: null,
+      signatureApplied: false,
+      signatureStatus: "unavailable",
       testedAt,
       auditRecorded: "server_log",
       errorCode: "invalid_recipient",
@@ -141,6 +148,8 @@ export async function sendGmailSelfTestEmail(input: {
       sender: null,
       gmailMessageId: null,
       gmailThreadId: null,
+      signatureApplied: false,
+      signatureStatus: "unavailable",
       testedAt,
       auditRecorded,
       errorCode:
@@ -151,6 +160,24 @@ export async function sendGmailSelfTestEmail(input: {
             : "not_connected",
       message: tokenRes.message,
     };
+  }
+
+  // Fetch the user's configured Gmail signature (read-only via existing gmail.readonly scope)
+  let htmlSignature: string | null = null;
+  let plainSignature: string | null = null;
+  let fromDisplayName: string | null = null;
+  let signatureStatus: GmailSelfTestResult["signatureStatus"] = "unavailable";
+  try {
+    const sigGetter = input.signatureGetterFn ?? getGmailSendAsSignature;
+    const sigRes = await sigGetter(tokenRes.accessToken, tokenRes.gmailAddress);
+    if (sigRes.ok) {
+      htmlSignature = sigRes.signature.htmlSignature;
+      plainSignature = sigRes.signature.plainTextSignature;
+      fromDisplayName = sigRes.signature.displayName;
+      signatureStatus = htmlSignature || plainSignature ? "applied" : "already_present_or_empty";
+    }
+  } catch {
+    signatureStatus = "unavailable";
   }
 
   const body = buildGmailSelfTestBody({
@@ -165,9 +192,12 @@ export async function sendGmailSelfTestEmail(input: {
   const sendRes = await senderFn({
     accessToken: tokenRes.accessToken,
     from: tokenRes.gmailAddress,
+    fromDisplayName,
     to: recipient,
     subject: GMAIL_SELF_TEST_SUBJECT,
     text: body,
+    plainSignature,
+    htmlSignature,
     replyTo: tokenRes.gmailAddress,
   });
 
@@ -191,11 +221,18 @@ export async function sendGmailSelfTestEmail(input: {
       sender: tokenRes.gmailAddress,
       gmailMessageId: null,
       gmailThreadId: null,
+      signatureApplied: false,
+      signatureStatus,
       testedAt,
       auditRecorded,
       errorCode: "send_failed",
       message: sendRes.message,
     };
+  }
+
+  const signatureApplied = Boolean(sendRes.signatureAppended);
+  if (signatureStatus === "applied" && !signatureApplied) {
+    signatureStatus = "already_present_or_empty";
   }
 
   const auditRecorded = await recordSelfTestAudit({
@@ -218,9 +255,11 @@ export async function sendGmailSelfTestEmail(input: {
     sender: tokenRes.gmailAddress,
     gmailMessageId: sendRes.messageId,
     gmailThreadId: sendRes.threadId,
+    signatureApplied,
+    signatureStatus,
     testedAt,
     auditRecorded,
-    message: `Test email sent from ${tokenRes.gmailAddress} to ${recipient} (message ID: ${sendRes.messageId}).`,
+    message: `Test email sent from ${tokenRes.gmailAddress} to ${recipient} (message ID: ${sendRes.messageId}${signatureApplied ? ", Gmail signature appended" : ""}).`,
   };
 }
 
