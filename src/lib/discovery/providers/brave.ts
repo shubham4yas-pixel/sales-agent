@@ -47,17 +47,40 @@ export class BraveDiscoveryProvider implements DiscoveryProvider {
         url.searchParams.set("country", "IN");
       }
 
-      const response = await fetch(url.toString(), {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          "X-Subscription-Token": apiKey,
-        },
-        signal: AbortSignal.timeout(12_000),
-      });
+      let response: Response | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await fetch(url.toString(), {
+            method: "GET",
+            headers: {
+              Accept: "application/json",
+              "X-Subscription-Token": apiKey,
+            },
+            signal: AbortSignal.timeout(12_000),
+          });
+        } catch {
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          throw new Error("Brave search failed: network error or timeout.");
+        }
+        if ((response.status === 429 || response.status >= 500) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 700));
+          continue;
+        }
+        break;
+      }
 
-      if (!response.ok) {
-        throw new Error(`Brave search failed (HTTP ${response.status}).`);
+      if (!response || !response.ok) {
+        const status = response?.status ?? 0;
+        const detail =
+          status === 401 || status === 403
+            ? "Brave rejected SALES_AGENT_BRAVE_API_KEY."
+            : status === 429
+              ? "Brave rate limit reached."
+              : `HTTP ${status}`;
+        throw new Error(`Brave search failed: ${detail}`);
       }
 
       const payload = (await response.json()) as {

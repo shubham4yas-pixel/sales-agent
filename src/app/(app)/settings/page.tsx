@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { KeyRound, Scale, ShieldCheck } from "lucide-react";
 import { GmailConnectionCard } from "@/components/settings/GmailConnectionCard";
+import { ProviderReadinessPanel } from "@/components/settings/ProviderReadinessPanel";
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PageSkeleton } from "@/components/ui/Skeletons";
@@ -147,6 +148,8 @@ async function SettingsContent({ callbackCode }: { callbackCode: string | null }
         description="Server-only integration readiness, schema status, and transparent 100-point qualification weights. Secret values are never exposed."
         badge={<StatusBadge label="Standalone Execution Platform" tone="info" />}
       />
+
+      <ProviderReadinessPanel businessId={context.activeBusiness?.id ?? null} />
 
       <GmailConnectionCard
         businessId={context.activeBusiness?.id ?? null}

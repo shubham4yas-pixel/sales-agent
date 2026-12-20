@@ -261,9 +261,16 @@ export async function generatePersonalizedOutreach(input: {
     },
   });
 
+  // Respect requested channel subset if explicitly narrowed
+  const allowedChannels =
+    input.channels && input.channels.length > 0 ? new Set(input.channels) : null;
+
   if (!aiResult.ok) {
+    const filteredFallback = allowedChannels
+      ? fallback.filter((d) => allowedChannels.has(d.channel))
+      : fallback;
     return {
-      drafts: fallback,
+      drafts: filteredFallback.length > 0 ? filteredFallback : fallback,
       usedAi: false,
       model: null,
       promptTokens: aiResult.usage.promptTokens,
@@ -349,9 +356,7 @@ export async function generatePersonalizedOutreach(input: {
     return draft;
   });
 
-  // Respect requested channel subset if explicitly narrowed
-  const allowedChannels =
-    input.channels && input.channels.length > 0 ? new Set(input.channels) : null;
+  // Respect requested channel subset if explicitly narrowed (allowedChannels resolved above)
   const filtered = allowedChannels
     ? validatedDrafts.filter((d) => allowedChannels.has(d.channel))
     : validatedDrafts;

@@ -54,6 +54,7 @@ export interface CampaignExecutionSnapshot {
     primary_contact_name: string | null;
     primary_contact_role: string | null;
     primary_contact_email: string | null;
+    primary_contact_email_verified: boolean;
     primary_profile_url: string | null;
     draft_count: number;
     approved_draft_count: number;
@@ -75,7 +76,7 @@ export async function getCampaignExecutionSnapshot(
 
   if (!campaign) return null;
 
-  const [prospectsRes, dmsRes, researchRes, draftsRes, activitiesRes, followupsRes] =
+  const [prospectsRes, dmsRes, researchRes, draftsRes, activitiesRes, followupsRes, replyCountRes, jobCostsRes] =
     await Promise.all([
       supabase
         .from("sales_prospects")
@@ -110,7 +111,21 @@ export async function getCampaignExecutionSnapshot(
         .select("*")
         .eq("business_id", businessId)
         .eq("campaign_id", campaignId),
+      supabase
+        .from("sales_activities")
+        .select("id", { count: "exact", head: true })
+        .eq("business_id", businessId)
+        .eq("campaign_id", campaignId)
+        .eq("activity_type", "response_received"),
+      supabase
+        .from("sales_discovery_jobs")
+        .select("estimated_cost_usd")
+        .eq("business_id", businessId)
+        .eq("campaign_id", campaignId),
     ]);
+
+  const plan = extractPlanFromNotes(campaign.notes);
+  const minScore = plan?.spec.minQualificationScore ?? 60;
 
   const prospects = (prospectsRes.data ?? []) as SalesProspectRecord[];
   const dms = (dmsRes.data ?? []) as SalesDecisionMakerRecord[];
@@ -140,7 +155,7 @@ export async function getCampaignExecutionSnapshot(
   ).length;
 
   const qualifiedProspects = activeProspects.filter(
-    (p) => (p.latest_score ?? 0) >= 60 || p.pipeline_stage === "qualified",
+    (p) => (p.latest_score ?? 0) >= minScore || p.pipeline_stage === "qualified",
   );
   const contactIdentifiedProspects = activeProspects.filter(
     (p) => (dmsByProspect.get(p.id)?.length ?? 0) > 0,
@@ -177,13 +192,17 @@ export async function getCampaignExecutionSnapshot(
     (sum, d) => sum + Number(d.estimated_cost_usd ?? 0),
     0,
   );
+  const discoveryCost = (jobCostsRes.data ?? []).reduce(
+    (sum, j) => sum + Number(j.estimated_cost_usd ?? 0),
+    0,
+  );
 
   const messagesAwaitingApproval = drafts.filter(
     (d) => d.status === "draft" || d.status === "edited",
   ).length;
   const messagesApproved = drafts.filter((d) => d.status === "approved").length;
   const messagesSent = drafts.filter((d) => d.status === "copied").length;
-  const repliesReceived = activities.filter(
+  const repliesReceived = replyCountRes.count ?? activities.filter(
     (a) => a.activity_type === "response_received",
   ).length;
   const meetingsBooked = activeProspects.filter((p) =>
@@ -207,7 +226,7 @@ export async function getCampaignExecutionSnapshot(
     campaignName: campaign.name,
     campaignStatus: campaign.status,
     objective: campaign.objective,
-    plan: extractPlanFromNotes(campaign.notes),
+    plan,
     pipeline: {
       discovered: activeProspects.length,
       researched: activeProspects.filter((p) => researchedIds.has(p.id) || p.latest_score !== null).length,
@@ -232,7 +251,7 @@ export async function getCampaignExecutionSnapshot(
       interestedProspects,
       meetingsBooked,
       pendingFollowups: followups.filter((f) => f.status === "pending").length,
-      estimatedAiCostUsd: Number((researchCost + draftCost).toFixed(4)),
+      estimatedAiCostUsd: Number((researchCost + draftCost + discoveryCost).toFixed(4)),
       conversionRatePct,
     },
     topProspects: activeProspects.slice(0, 60).map((p) => {
@@ -253,6 +272,9 @@ export async function getCampaignExecutionSnapshot(
         primary_contact_name: primary?.full_name ?? null,
         primary_contact_role: primary?.designation ?? null,
         primary_contact_email: primary?.public_business_email ?? p.public_email ?? null,
+        primary_contact_email_verified: Boolean(
+          primary?.verification_status === "verified" && primary?.public_business_email,
+        ),
         primary_profile_url: primary?.public_profile_url ?? null,
         draft_count: pDrafts.length,
         approved_draft_count: pDrafts.filter((d) => d.status === "approved" || d.status === "copied").length,

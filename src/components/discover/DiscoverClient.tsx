@@ -37,6 +37,10 @@ function providerLabel(provider: DiscoveryJobSummary["provider"]): string {
   switch (provider) {
     case "tavily":
       return "Tavily Web Search";
+    case "serper":
+      return "Serper Web Search";
+    case "brave":
+      return "Brave Web Search";
     case "csv":
       return "CSV Import";
     case "url_batch":
@@ -53,15 +57,21 @@ export function DiscoverClient({
   activeCampaign,
   initialJobs,
   tavilyConfigured,
+  configuredSearchProviders = [],
   aiConfigured,
 }: {
   activeBusiness: SalesBusinessRecord | null;
   activeCampaign: SalesCampaignRecord | null;
   initialJobs: DiscoveryJobSummary[];
   tavilyConfigured: boolean;
+  configuredSearchProviders?: string[];
   aiConfigured: boolean;
 }) {
   const router = useRouter();
+  const primarySearchMode =
+    configuredSearchProviders[0] === "serper" || configuredSearchProviders[0] === "brave"
+      ? configuredSearchProviders[0]
+      : "tavily";
 
   const [activeTab, setActiveTab] = useState<DiscoverTab>(
     tavilyConfigured ? "tavily" : "csv",
@@ -201,7 +211,7 @@ export function DiscoverClient({
       const payload: Record<string, unknown> = {
         businessId: activeBusinessId,
         campaignId: activeCampaign.id,
-        mode,
+        mode: mode === "tavily" ? primarySearchMode : mode,
         enableAiEnrichment,
       };
 
@@ -438,10 +448,12 @@ export function DiscoverClient({
               <div className="space-y-4">
                 {!tavilyConfigured ? (
                   <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
-                    <p className="font-semibold">Tavily API Key Not Configured</p>
+                    <p className="font-semibold">Live Web Search API Key Not Configured</p>
                     <p className="mt-1">
-                      Add <code className="font-mono">SALES_AGENT_TAVILY_API_KEY</code> to{" "}
-                      <code className="font-mono">.env.local</code> and restart the server to run live web discovery. CSV Import, URL Batch, and Manual Entry are available right now without extra keys.
+                      Add <code className="font-mono">SALES_AGENT_TAVILY_API_KEY</code> (or optional{" "}
+                      <code className="font-mono">SALES_AGENT_SERPER_API_KEY</code> /{" "}
+                      <code className="font-mono">SALES_AGENT_BRAVE_API_KEY</code>) to Vercel Production (and redeploy) or{" "}
+                      <code className="font-mono">.env.local</code>. CSV Import, URL Batch, and Manual Entry are available right now.
                     </p>
                   </div>
                 ) : null}

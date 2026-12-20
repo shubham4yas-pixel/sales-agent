@@ -92,6 +92,7 @@ export interface FollowUpInstructionIntent {
     | "update_roles"
     | "rewrite_drafts"
     | "update_min_score"
+    | "discover_more"
     | "add_context";
   summary: string;
   minScore?: number | null;
@@ -99,6 +100,10 @@ export interface FollowUpInstructionIntent {
   rewriteInstruction?: string | null;
   exclusionRule?: string | null;
   priorityRule?: string | null;
+  newIndustries?: string[];
+  requestedCount?: number | null;
+  prioritizeVerifiedEmail?: boolean;
+  excludeAlreadyContacted?: boolean;
   usedAi: boolean;
 }
 

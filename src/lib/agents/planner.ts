@@ -54,6 +54,9 @@ function buildDeterministicSpec(
     [/nutrition|wellness|supplement/i, "Nutrition & Wellness"],
     [/lifestyle|home\s*decor|jewellery|luggage/i, "Lifestyle"],
     [/d2c|direct[- ]to[- ]consumer/i, "D2C E-commerce"],
+    [/shopify/i, "Shopify Online Stores"],
+    [/retail|local\s+business(?:es)?|local\s+stores?/i, "Local Retail & Online Businesses"],
+    [/education|coaching/i, "Education & Coaching"],
     [/saas|software/i, "SaaS"],
   ];
   for (const [pattern, label] of industryPatterns) {
@@ -101,26 +104,45 @@ function buildDeterministicSpec(
     ? Math.max(0, Math.min(100, Number.parseInt(minScoreMatch[1], 10)))
     : 60;
 
+  const exclusions: string[] = [];
+  if (/not\s+(?:look\s+for\s+)?(?:very\s+)?(?:highly\s+)?established|avoid\s+(?:large|big|enterprise)/i.test(cleanPrompt)) {
+    exclusions.push("Exclude very large or highly established enterprise brands");
+  }
+  if (/already\s+contacted/i.test(cleanPrompt)) {
+    exclusions.push("Exclude companies already contacted");
+  }
+
+  const companySizeOrMaturity = /not\s+(?:look\s+for\s+)?(?:very\s+)?(?:highly\s+)?established|early[- ]stage|small|local\s+business/i.test(cleanPrompt)
+    ? "Small / growing / emerging local businesses"
+    : /enterprise/i.test(cleanPrompt)
+      ? "Enterprise"
+      : /smb/i.test(cleanPrompt)
+        ? "SMB / growing"
+        : null;
+
   const shortIndustry = industries.slice(0, 2).join(" & ");
   const campaignName = compactText(`${geography} ${shortIndustry} Outreach`, 80);
 
+  const hasShopify = /shopify/i.test(cleanPrompt);
   const searchQueries = [
-    `${geography} ${industries.slice(0, 2).join(" ")} D2C brands official website contact support`,
-    `${geography} ${industries.slice(0, 3).join(" ")} online store WhatsApp customer care`,
+    `${geography} ${industries.slice(0, 2).join(" ")} ${hasShopify ? "myshopify OR shopify store" : "brands"} official website contact`,
+    `${geography} ${industries.slice(0, 2).join(" ")} online store WhatsApp customer support`,
+    `${geography} emerging ${industries[0] ?? "D2C"} businesses shop about us contact`,
   ];
+
+  const scoringWeights = { ...DEFAULT_EXECUTION_SCORING_WEIGHTS };
+  if (/verified\s+(?:business\s+)?email/i.test(cleanPrompt)) {
+    scoringWeights.decision_maker_accessibility = 20;
+    scoringWeights.product_relevance = 15;
+    scoringWeights.engagement_complexity = 10;
+  }
 
   return {
     campaignName,
     objective: compactText(cleanPrompt, 400),
     targetGeography: geography,
     targetIndustries: industries,
-    companySizeOrMaturity: /early[- ]stage/i.test(cleanPrompt)
-      ? "Early-stage / growing"
-      : /enterprise/i.test(cleanPrompt)
-        ? "Enterprise"
-        : /smb|small/i.test(cleanPrompt)
-          ? "SMB / growing"
-          : null,
+    companySizeOrMaturity,
     targetRoles: roleMatches.length > 0 ? Array.from(new Set(roleMatches)) : defaultRoles(),
     productOrService:
       business?.products_services ||
@@ -133,10 +155,12 @@ function buildDeterministicSpec(
     desiredProspectCount,
     preferredChannels: channels,
     searchQueries,
-    exclusions: [],
+    exclusions,
     minQualificationScore,
-    additionalInstructions: null,
-    scoringWeights: { ...DEFAULT_EXECUTION_SCORING_WEIGHTS },
+    additionalInstructions: /verified\s+(?:business\s+)?email/i.test(cleanPrompt)
+      ? "Prioritise companies with verified public business email addresses."
+      : null,
+    scoringWeights: normalizeExecutionScoringWeights(scoringWeights),
   };
 }
 
@@ -318,11 +342,12 @@ export async function planCampaignFromPrompt(input: {
     systemPrompt:
       "You are the Campaign Planner Agent for SalesAgent, a B2B sales execution platform. " +
       "Convert the operator's natural-language sales instruction into a structured JSON execution plan. " +
+      "ALWAYS infer sensible defaults from the business profile when details are omitted (do NOT leave spec fields null when a reasonable default exists; keep missing_critical_details empty unless truly impossible to proceed). " +
       "Use the business profile ONLY for verified capabilities — NEVER invent unimplemented integrations. " +
       "Return strict JSON with keys: summary (string), missing_critical_details (string array of at most 3 items, empty if prompt is sufficient), and spec object with keys: " +
       "campaign_name, objective, target_geography, target_industries (string[]), company_size_or_maturity (string|null), " +
       "target_roles (string[]), product_or_service, problems_to_identify (string[]), desired_prospect_count (number 1..200), " +
-      "preferred_channels (array from email, linkedin, whatsapp, instagram, other), search_queries (2-5 targeted web search queries avoiding social/directory spam), " +
+      "preferred_channels (array from email, linkedin, whatsapp, instagram, other), search_queries (3-4 targeted web search queries returning official business websites, avoiding marketplaces/news/directories), " +
       "exclusions (string[]), min_qualification_score (0..100), additional_instructions (string|null), " +
       "scoring_weights (object summing to 100 with keys: product_relevance, whatsapp_opportunity, engagement_complexity, ecommerce_maturity, growth_signals, decision_maker_accessibility, evidence_quality).",
     userPayload: {
@@ -395,6 +420,37 @@ export async function interpretFollowUpInstruction(input: {
     };
   }
 
+  // "Find more companies in skincare", "Find 20 more fashion brands", etc.
+  if (/\bfind\s+(?:\d+\s+)?more\b|\bdiscover\s+more\b|\badd\s+more\s+(?:companies|brands|prospects|businesses)\b/i.test(text)) {
+    const countMatch = text.match(/\b(\d{1,3})\s*(?:more\s+)?(?:brands?|companies|businesses|prospects|leads)?\b/i);
+    const requestedCount = countMatch
+      ? Math.max(5, Math.min(50, Number.parseInt(countMatch[1], 10)))
+      : 15;
+    const newIndustries: string[] = [];
+    const patterns: Array<[RegExp, string]> = [
+      [/skincare/i, "Skincare"],
+      [/beauty|cosmetics/i, "Beauty"],
+      [/fashion|apparel|clothing/i, "Fashion & Apparel"],
+      [/personal\s*care|haircare|grooming/i, "Personal Care"],
+      [/food|beverage|coffee|snack/i, "Food & Beverages"],
+      [/nutrition|wellness|supplement/i, "Nutrition & Wellness"],
+      [/lifestyle|home\s*decor|jewellery/i, "Lifestyle"],
+      [/shopify/i, "Shopify Online Stores"],
+      [/retail|local/i, "Local Retail"],
+      [/education|coaching/i, "Education & Coaching"],
+    ];
+    for (const [pat, label] of patterns) {
+      if (pat.test(text) && !newIndustries.includes(label)) newIndustries.push(label);
+    }
+    return {
+      actionType: "discover_more",
+      summary: `Queue discovery for ${requestedCount} more ${newIndustries.length ? newIndustries.join(", ") : "matching"} businesses.`,
+      newIndustries,
+      requestedCount,
+      usedAi: false,
+    };
+  }
+
   const scoreMatch = text.match(/scor(?:e|ing)\s+(?:above|over|at least|>=?)\s*(\d{1,3})/i);
   if (scoreMatch && /outreach|draft|pitch|prepare|only/i.test(text)) {
     const minScore = Math.max(0, Math.min(100, Number.parseInt(scoreMatch[1], 10)));
@@ -406,7 +462,7 @@ export async function interpretFollowUpInstruction(input: {
     };
   }
 
-  if (/rewrite|shorter|concise|more\s+direct|tone|change\s+the\s+(?:pitch|message|email)/i.test(text)) {
+  if (/rewrite|shorter|concise|conversational|more\s+direct|tone|change\s+the\s+(?:pitch|message|email)/i.test(text)) {
     return {
       actionType: "rewrite_drafts",
       summary: `Rewrite unapproved outreach drafts using instruction: "${compactText(text, 160)}".`,
@@ -415,7 +471,7 @@ export async function interpretFollowUpInstruction(input: {
     };
   }
 
-  if (/founder|ceo|marketing\s+manager|head\s+of|instead\s+of/i.test(text)) {
+  if (/founder|ceo|marketing\s+manager|head\s+of|instead\s+of/i.test(text) && !/exclude|remove|skip|prioriti[sz]e/i.test(text)) {
     const roles: string[] = [];
     if (/founder/i.test(text)) roles.push("Founder", "Co-founder");
     if (/ceo/i.test(text)) roles.push("CEO");
@@ -433,19 +489,23 @@ export async function interpretFollowUpInstruction(input: {
   }
 
   if (/exclude|remove|skip|filter\s+out|ignore/i.test(text)) {
+    const excludeAlreadyContacted = /already\s+contacted|contacted\s+already|previously\s+contacted/i.test(text);
     return {
       actionType: "filter_prospects",
       summary: `Apply exclusion rule: "${compactText(text, 180)}".`,
       exclusionRule: compactText(text, 240),
+      excludeAlreadyContacted,
       usedAi: false,
     };
   }
 
   if (/prioriti[sz]e|focus\s+on|boost|weight/i.test(text)) {
+    const prioritizeVerifiedEmail = /verified\s+(?:business\s+)?email|email\s+address/i.test(text);
     return {
       actionType: "reprioritize",
       summary: `Update targeting priority: "${compactText(text, 180)}".`,
       priorityRule: compactText(text, 240),
+      prioritizeVerifiedEmail,
       usedAi: false,
     };
   }
@@ -456,8 +516,8 @@ export async function interpretFollowUpInstruction(input: {
     fetchImpl: input.fetchImpl,
     systemPrompt:
       "Classify an operator's follow-up instruction for an active B2B sales campaign. " +
-      "Return strict JSON with keys: action_type (one of pause, resume, cancel, filter_prospects, reprioritize, update_roles, rewrite_drafts, update_min_score, add_context), " +
-      "summary (string), min_score (number|null), target_roles (string[]), rewrite_instruction (string|null), exclusion_rule (string|null), priority_rule (string|null).",
+      "Return strict JSON with keys: action_type (one of pause, resume, cancel, filter_prospects, reprioritize, update_roles, rewrite_drafts, update_min_score, discover_more, add_context), " +
+      "summary (string), min_score (number|null), target_roles (string[]), rewrite_instruction (string|null), exclusion_rule (string|null), priority_rule (string|null), new_industries (string[]), requested_count (number|null), prioritize_verified_email (boolean), exclude_already_contacted (boolean).",
     userPayload: {
       instruction: text,
       current_campaign_spec: input.currentSpec ?? null,
@@ -473,6 +533,7 @@ export async function interpretFollowUpInstruction(input: {
         "update_roles",
         "rewrite_drafts",
         "update_min_score",
+        "discover_more",
         "add_context",
       ]);
       const actionType =
@@ -497,6 +558,15 @@ export async function interpretFollowUpInstruction(input: {
           rewriteInstruction: typeof raw.rewrite_instruction === "string" ? compactText(raw.rewrite_instruction, 300) : null,
           exclusionRule: typeof raw.exclusion_rule === "string" ? compactText(raw.exclusion_rule, 240) : null,
           priorityRule: typeof raw.priority_rule === "string" ? compactText(raw.priority_rule, 240) : null,
+          newIndustries: Array.isArray(raw.new_industries)
+            ? raw.new_industries.filter((r): r is string => typeof r === "string" && r.trim().length > 0).slice(0, 6)
+            : [],
+          requestedCount:
+            typeof raw.requested_count === "number" && Number.isFinite(raw.requested_count)
+              ? Math.max(5, Math.min(50, Math.round(raw.requested_count)))
+              : null,
+          prioritizeVerifiedEmail: Boolean(raw.prioritize_verified_email),
+          excludeAlreadyContacted: Boolean(raw.exclude_already_contacted),
           usedAi: true,
         },
       };

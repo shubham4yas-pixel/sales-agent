@@ -48,7 +48,9 @@ async function discoverExtraSameDomainUrls(
     }
   };
 
+  let attempted = false;
   if (tavilyKey) {
+    attempted = true;
     try {
       const res = await fetchImpl("https://api.tavily.com/search", {
         method: "POST",
@@ -67,11 +69,12 @@ async function discoverExtraSameDomainUrls(
         return { urls, status: "used" };
       }
     } catch {
-      return { urls: [], status: "unavailable" };
+      // Fall through to next configured search provider
     }
   }
 
   if (serperKey) {
+    attempted = true;
     try {
       const res = await fetchImpl("https://google.serper.dev/search", {
         method: "POST",
@@ -85,11 +88,12 @@ async function discoverExtraSameDomainUrls(
         return { urls, status: "used" };
       }
     } catch {
-      return { urls: [], status: "unavailable" };
+      // Fall through to next configured search provider
     }
   }
 
   if (braveKey) {
+    attempted = true;
     try {
       const u = new URL("https://api.search.brave.com/res/v1/web/search");
       u.searchParams.set("q", `site:${websiteHost} ${query}`);
@@ -104,11 +108,11 @@ async function discoverExtraSameDomainUrls(
         return { urls, status: "used" };
       }
     } catch {
-      return { urls: [], status: "unavailable" };
+      // Ignore
     }
   }
 
-  return { urls, status: "unavailable" };
+  return { urls, status: attempted ? "unavailable" : "not_configured" };
 }
 
 function normalizeForMatch(text: string): string {
@@ -175,7 +179,7 @@ export async function runCompanyResearch(input: {
     companyName: prospect.business_name,
     browserReport,
     targetRoles: input.targetRoles,
-    enableSearchLookup: extraSearch.status === "used",
+    enableSearchLookup: extraSearch.status !== "not_configured",
     fetchImpl,
   });
 

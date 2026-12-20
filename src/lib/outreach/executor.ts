@@ -341,8 +341,9 @@ export async function dispatchApprovedDraft(input: {
   }
 
   // Persist Gmail thread record (migration 004) for reply tracking & duplicate protection
+  let threadRecordWarning: string | null = null;
   if (caps.migration004Applied && providerName === "gmail" && providerMessageId && gmailThreadId && targetEmail) {
-    await supabase.from("sales_gmail_threads").insert({
+    const { error: threadErr } = await supabase.from("sales_gmail_threads").insert({
       business_id: input.businessId,
       campaign_id: input.campaignId,
       prospect_id: input.prospectId,
@@ -359,6 +360,10 @@ export async function dispatchApprovedDraft(input: {
       sent_at: nowIso,
       created_by: input.actorUserId,
     });
+    if (threadErr) {
+      threadRecordWarning = "Warning: Gmail sent the email, but saving thread metadata failed — reply tracking may be incomplete.";
+      console.error("[outreach/executor] sales_gmail_threads insert failed:", threadErr.code, threadErr.message);
+    }
   }
 
   // Persist execution record in migration 003 table when available
@@ -505,7 +510,7 @@ export async function dispatchApprovedDraft(input: {
     gmailThreadId,
     message:
       deliveryStatus === "sent"
-        ? `Email sent via ${providerName === "gmail" ? `Gmail (${senderEmail})` : "Resend"} to ${targetEmail}.${gmailThreadId ? ` Thread: ${gmailThreadId}.` : ""} Follow-up scheduled in ${followUpDays} days.`
+        ? `Email sent via ${providerName === "gmail" ? `Gmail (${senderEmail})` : "Resend"} to ${targetEmail}.${gmailThreadId ? ` Thread: ${gmailThreadId}.` : ""} Follow-up scheduled in ${followUpDays} days.${threadRecordWarning ? ` ${threadRecordWarning}` : ""}`
         : `Marked as sent via ${draft.channel}. Follow-up scheduled in ${followUpDays} days.`,
   };
 }

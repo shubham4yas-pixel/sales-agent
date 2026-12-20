@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createServerSupabaseClient();
 
   try {
-    if (mode === "tavily") {
+    if (mode === "tavily" || mode === "serper" || mode === "brave") {
       const customQuery = typeof body.customQuery === "string" ? body.customQuery : null;
       const maxResults =
         typeof body.maxResults === "number" && Number.isFinite(body.maxResults)
@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
         adminUserId: access.user.id,
         businessId,
         campaignId,
-        provider: "tavily",
+        provider: mode,
         customQuery,
         maxResults,
         enableAiEnrichment,

@@ -1,5 +1,5 @@
-import { getSalesAgentGroqApiKey, getSalesAgentGroqModel } from "@/lib/config/env";
-import { estimateGroqCostUsd } from "@/lib/config/groq-pricing";
+import { getSalesAgentGroqApiKey, getSalesAgentGroqFastModel } from "@/lib/config/env";
+import { estimateModelCostUsd } from "@/lib/ai/pricing";
 import { normalizeBusinessName, normalizeDomain } from "./dedup";
 import type {
   DiscoveryCandidate,
@@ -55,7 +55,7 @@ async function structureWithGroq(
     };
   }
 
-  const model = getSalesAgentGroqModel();
+  const model = getSalesAgentGroqFastModel();
   const promptPayload = {
     known_business_name: candidate.companyName,
     website_url: extracted.finalUrl,
@@ -80,7 +80,8 @@ async function structureWithGroq(
         body: JSON.stringify({
           model,
           temperature: 0.1,
-          max_tokens: 350,
+          max_tokens: 900,
+          ...(model.startsWith("openai/gpt-oss-") ? { reasoning_effort: "low" } : {}),
           response_format: { type: "json_object" },
           messages: [
             {
@@ -136,7 +137,7 @@ async function structureWithGroq(
       const parsed = JSON.parse(content) as GroqStructuredProfile;
       const promptTokens = Number(data.usage?.prompt_tokens ?? 0) || 0;
       const completionTokens = Number(data.usage?.completion_tokens ?? 0) || 0;
-      const estimatedCostUsd = estimateGroqCostUsd(model, promptTokens, completionTokens);
+      const estimatedCostUsd = estimateModelCostUsd(model, promptTokens, completionTokens);
 
       return {
         profile: parsed,

@@ -103,6 +103,7 @@ export interface DiscoveryProviderSearchContext {
   keywords: string[];
   maxResults: number;
   customQuery?: string | null;
+  searchQueries?: string[];
 }
 
 export interface DiscoveryProviderResult {

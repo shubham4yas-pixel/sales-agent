@@ -1,4 +1,4 @@
-import { getSalesAgentGroqApiKey } from "@/lib/config/env";
+import { getSalesAgentGroqApiKey, getSalesAgentGroqStrongModel } from "@/lib/config/env";
 import { selectModelForTask, type AITaskType } from "./models";
 import { estimateModelCostUsd } from "./pricing";
 
@@ -253,5 +253,21 @@ export async function callStructuredAI<T>(
   if (options.onUsage) {
     await options.onUsage(finalUsage, false, lastErrorCode);
   }
+
+  // Automatic single fallback from fast tier to strong tier on malformed/schema-invalid output
+  const strongModel = getSalesAgentGroqStrongModel();
+  if (
+    route.tier === "fast" &&
+    !options.modelOverride &&
+    strongModel !== model &&
+    (lastErrorCode === "invalid_json" || lastErrorCode === "validation_failed")
+  ) {
+    return callStructuredAI({
+      ...options,
+      modelOverride: strongModel,
+      maxRetries: 1,
+    });
+  }
+
   return { ok: false, errorCode: lastErrorCode, message: lastMessage, usage: finalUsage };
 }

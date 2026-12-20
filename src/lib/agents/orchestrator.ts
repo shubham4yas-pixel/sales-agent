@@ -1,7 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { normalizeExecutionScoringWeights } from "@/lib/config/rubric";
 import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities";
 import { getFirstConfiguredSearchProvider } from "@/lib/discovery/providers/index";
 import { createDiscoveryJob, advanceDiscoveryJobStep } from "@/lib/discovery/jobs";
+import { SUPPRESSION_NOTE_PREFIX } from "@/lib/outreach/suppression";
 import { runCompanyResearch } from "./company-research";
 import { generatePersonalizedOutreach } from "./outreach";
 import { buildExecutionPlanSteps, interpretFollowUpInstruction, planCampaignFromPrompt } from "./planner";
@@ -134,6 +136,8 @@ export async function createCampaignFromNaturalLanguagePrompt(input: {
       plan: EmbeddedCampaignPlanState;
       discoveryJobId: string | null;
       searchProviderUsed: string | null;
+      usedAi: boolean;
+      discoveryError: string | null;
     }
   | { ok: false; message: string }
 > {
@@ -192,6 +196,7 @@ export async function createCampaignFromNaturalLanguagePrompt(input: {
   await saveCampaignPlanState(supabase, created as SalesCampaignRecord, state, input.adminUserId);
 
   let discoveryJobId: string | null = null;
+  let discoveryError: string | null = null;
   if (provider && input.autoStartDiscovery !== false) {
     const jobRes = await createDiscoveryJob({
       supabase,
@@ -200,11 +205,14 @@ export async function createCampaignFromNaturalLanguagePrompt(input: {
       campaignId: created.id,
       provider: provider.kind,
       customQuery: planned.spec.searchQueries[0] ?? null,
-      maxResults: Math.min(planned.spec.desiredProspectCount, 40),
+      searchQueries: planned.spec.searchQueries,
+      maxResults: Math.min(planned.spec.desiredProspectCount, 50),
       enableAiEnrichment: true,
     });
     if (jobRes.ok) {
       discoveryJobId = jobRes.job.id;
+    } else {
+      discoveryError = jobRes.message;
     }
   }
 
@@ -214,6 +222,8 @@ export async function createCampaignFromNaturalLanguagePrompt(input: {
     plan: state,
     discoveryJobId,
     searchProviderUsed: provider?.kind ?? null,
+    usedAi: planned.usedAi,
+    discoveryError,
   };
 }
 
@@ -556,15 +566,44 @@ export async function advanceCampaignExecutionStep(input: {
       businessId: input.businessId,
     });
     plan.currentStage = "discover";
-    plan.executionStatus = "running";
     plan.lastCheckpointAt = new Date().toISOString();
     const discoverStep = plan.steps.find((s) => s.key === "discover");
-    if (discoverStep) discoverStep.status = "running";
+
+    if (step.ok && step.job.status === "failed") {
+      plan.executionStatus = "paused";
+      if (discoverStep) {
+        discoverStep.status = "blocked";
+        discoverStep.detail =
+          step.job.error_message ?? "Live web search failed. Check provider API keys in Settings.";
+      }
+      await saveCampaignPlanState(supabase, campaign as SalesCampaignRecord, plan, input.actorUserId);
+      return {
+        ok: false,
+        message:
+          step.job.error_message ?? "Discovery search failed. Verify API keys in Settings.",
+        status: "paused",
+        stage: "discover",
+        workedCount: 0,
+        done: true,
+      };
+    }
+
+    plan.executionStatus = "running";
+    if (discoverStep) {
+      discoverStep.status = step.ok && step.job.status === "completed" ? "completed" : "running";
+      discoverStep.detail = step.ok
+        ? step.job.status === "completed"
+          ? `Discovered ${step.job.prospects_created} prospect(s) via ${step.job.provider}.`
+          : `Running discovery via ${step.job.provider} (${step.job.processed_items}/${step.job.total_items} processed).`
+        : step.message;
+    }
     await saveCampaignPlanState(supabase, campaign as SalesCampaignRecord, plan, input.actorUserId);
     return {
       ok: step.ok,
       message: step.ok
-        ? `Discovery step processed ${step.processedInStep} candidate(s).`
+        ? step.job.candidates_found > 0 && step.processedInStep === 0 && step.job.status === "running"
+          ? `Found ${step.job.candidates_found} candidate website(s) via ${step.job.provider}. Extracting metadata next…`
+          : `Discovery step processed ${step.processedInStep} candidate(s) (${step.job.prospects_created} saved).`
         : step.message,
       status: "running",
       stage: "discover",
@@ -573,13 +612,96 @@ export async function advanceCampaignExecutionStep(input: {
     };
   }
 
-  // Step B: Research & score unresearched prospects (non-rejected)
+  // Self-healing discovery check: if campaign has 0 prospects and no active job, NEVER falsely mark discover completed!
+  const { count: totalProspectCount } = await supabase
+    .from("sales_prospects")
+    .select("id", { count: "exact", head: true })
+    .eq("business_id", input.businessId)
+    .eq("campaign_id", input.campaignId);
+
+  if ((totalProspectCount ?? 0) === 0) {
+    const provider = getFirstConfiguredSearchProvider();
+    const discoverStep = plan.steps.find((s) => s.key === "discover");
+    plan.currentStage = "discover";
+    plan.lastCheckpointAt = new Date().toISOString();
+
+    if (!provider) {
+      plan.executionStatus = "paused";
+      if (discoverStep) {
+        discoverStep.status = "blocked";
+        discoverStep.detail =
+          "No live web search API key configured in this runtime (add SALES_AGENT_TAVILY_API_KEY, SALES_AGENT_SERPER_API_KEY, or SALES_AGENT_BRAVE_API_KEY to Vercel Production and redeploy), or import prospects via CSV / URL batch.";
+      }
+      await saveCampaignPlanState(supabase, campaign as SalesCampaignRecord, plan, input.actorUserId);
+      return {
+        ok: false,
+        message:
+          "No live web search API key is available in this runtime. Check Settings → Live Provider Check, or import prospects via Discover.",
+        status: "paused",
+        stage: "discover",
+        workedCount: 0,
+        done: true,
+      };
+    }
+
+    // Search provider is now available — automatically unblock & queue discovery!
+    const jobRes = await createDiscoveryJob({
+      supabase,
+      adminUserId: input.actorUserId,
+      businessId: input.businessId,
+      campaignId: input.campaignId,
+      provider: provider.kind,
+      customQuery: plan.spec.searchQueries[0] ?? null,
+      searchQueries: plan.spec.searchQueries,
+      maxResults: Math.min(plan.spec.desiredProspectCount, 50),
+      enableAiEnrichment: true,
+    });
+    if (!jobRes.ok) {
+      plan.executionStatus = "paused";
+      if (discoverStep) {
+        discoverStep.status = "blocked";
+        discoverStep.detail = jobRes.message;
+      }
+      await saveCampaignPlanState(supabase, campaign as SalesCampaignRecord, plan, input.actorUserId);
+      return {
+        ok: false,
+        message: jobRes.message,
+        status: "paused",
+        stage: "discover",
+        workedCount: 0,
+        done: true,
+      };
+    }
+
+    plan.executionStatus = "running";
+    if (discoverStep) {
+      discoverStep.status = "running";
+      discoverStep.detail = `Unblocked and queued live discovery via ${provider.kind}.`;
+    }
+    await supabase
+      .from("sales_campaigns")
+      .update({ provider: provider.kind })
+      .eq("id", input.campaignId)
+      .eq("business_id", input.businessId);
+    await saveCampaignPlanState(supabase, campaign as SalesCampaignRecord, plan, input.actorUserId);
+    return {
+      ok: true,
+      message: `Live search (${provider.kind}) detected. Discovery job queued — searching now…`,
+      status: "running",
+      stage: "discover",
+      workedCount: 0,
+      done: false,
+    };
+  }
+
+  // Step B: Research & score unresearched prospects (non-rejected, skip exact duplicates)
   const { data: unscored } = await supabase
     .from("sales_prospects")
     .select("*")
     .eq("business_id", input.businessId)
     .eq("campaign_id", input.campaignId)
     .neq("review_status", "rejected")
+    .is("possible_duplicate_of", null)
     .is("latest_score", null)
     .not("website_url", "is", null)
     .order("created_at", { ascending: true })
@@ -666,7 +788,12 @@ export async function advanceCampaignExecutionStep(input: {
 
   const draftedSet = new Set((existingDrafts ?? []).map((d) => d.prospect_id));
   const needsDrafts = ((qualified ?? []) as SalesProspectRecord[])
-    .filter((p) => !draftedSet.has(p.id))
+    .filter(
+      (p) =>
+        !draftedSet.has(p.id) &&
+        !p.possible_duplicate_of &&
+        !p.notes?.includes(SUPPRESSION_NOTE_PREFIX),
+    )
     .slice(0, maxBatch);
 
   if (needsDrafts.length > 0) {
@@ -747,6 +874,7 @@ export async function advanceCampaignExecutionStep(input: {
           score?.recommended_use_case ?? "AI WhatsApp support with customer memory",
         primaryContact,
         channels: plan.spec.preferredChannels,
+        rewriteInstruction: plan.spec.additionalInstructions,
       });
 
       if (out.drafts.length > 0) {
@@ -831,14 +959,17 @@ export async function applyFollowUpInstructionToCampaign(input: {
   campaignId: string;
   instruction: string;
   actorUserId: string;
-}): Promise<{ ok: boolean; summary: string; actionType: string }> {
+}): Promise<{ ok: boolean; summary: string; actionType: string; queuedDiscoveryJobId?: string | null; needsExecutionStep?: boolean }> {
   const { supabase } = input;
-  const { data: campaign } = await supabase
-    .from("sales_campaigns")
-    .select("*")
-    .eq("id", input.campaignId)
-    .eq("business_id", input.businessId)
-    .maybeSingle();
+  const [{ data: business }, { data: campaign }] = await Promise.all([
+    supabase.from("sales_businesses").select("*").eq("id", input.businessId).maybeSingle(),
+    supabase
+      .from("sales_campaigns")
+      .select("*")
+      .eq("id", input.campaignId)
+      .eq("business_id", input.businessId)
+      .maybeSingle(),
+  ]);
 
   if (!campaign) return { ok: false, summary: "Campaign not found.", actionType: "error" };
 
@@ -855,14 +986,14 @@ export async function applyFollowUpInstructionToCampaign(input: {
       campaignName: campaign.name,
       objective: campaign.objective || campaign.name,
       targetGeography: campaign.target_country ?? "India",
-      targetIndustries: ["D2C E-commerce"],
-      companySizeOrMaturity: null,
+      targetIndustries: (campaign.target_industry ?? "D2C E-commerce").split(",").map((s) => s.trim()).filter(Boolean),
+      companySizeOrMaturity: campaign.target_business_type,
       targetRoles: ["Founder", "Co-founder", "Head of Marketing"],
-      productOrService: "AI-powered WhatsApp automation",
+      productOrService: business?.products_services || "AI-powered WhatsApp automation",
       problemsToIdentify: [],
       desiredProspectCount: 50,
       preferredChannels: ["email", "linkedin"],
-      searchQueries: [],
+      searchQueries: campaign.search_keywords ?? [],
       exclusions: [],
       minQualificationScore: 60,
       additionalInstructions: null,
@@ -876,7 +1007,31 @@ export async function applyFollowUpInstructionToCampaign(input: {
         evidence_quality: 10,
       },
     },
-    steps: [],
+    steps: buildExecutionPlanSteps({
+      campaignName: campaign.name,
+      objective: campaign.objective || campaign.name,
+      targetGeography: campaign.target_country ?? "India",
+      targetIndustries: ["D2C E-commerce"],
+      companySizeOrMaturity: null,
+      targetRoles: ["Founder", "Co-founder"],
+      productOrService: business?.products_services || "AI-powered WhatsApp automation",
+      problemsToIdentify: [],
+      desiredProspectCount: 50,
+      preferredChannels: ["email", "linkedin"],
+      searchQueries: campaign.search_keywords ?? [],
+      exclusions: [],
+      minQualificationScore: 60,
+      additionalInstructions: null,
+      scoringWeights: {
+        product_relevance: 20,
+        whatsapp_opportunity: 20,
+        engagement_complexity: 15,
+        ecommerce_maturity: 15,
+        growth_signals: 10,
+        decision_maker_accessibility: 10,
+        evidence_quality: 10,
+      },
+    }),
     missingDetails: [],
     executionStatus: "awaiting_approval",
     currentStage: "awaiting_approval",
@@ -885,11 +1040,9 @@ export async function applyFollowUpInstructionToCampaign(input: {
     lastCheckpointAt: nowIso,
   };
 
-  basePlan.refinements = [
-    ...basePlan.refinements.slice(-19),
-    { instruction: input.instruction, summary: intent.summary, at: nowIso },
-  ];
-  basePlan.lastCheckpointAt = nowIso;
+  let executionSummary = intent.summary;
+  let queuedDiscoveryJobId: string | null = null;
+  let needsExecutionStep = false;
 
   if (intent.actionType === "pause") {
     basePlan.executionStatus = "paused";
@@ -900,13 +1053,85 @@ export async function applyFollowUpInstructionToCampaign(input: {
       .eq("campaign_id", input.campaignId)
       .in("status", ["queued", "running"]);
   } else if (intent.actionType === "resume") {
-    basePlan.executionStatus = "running";
     await supabase
       .from("sales_discovery_jobs")
       .update({ status: "queued", paused_at: null })
       .eq("business_id", input.businessId)
       .eq("campaign_id", input.campaignId)
       .eq("status", "paused");
+
+    const discoverStep = basePlan.steps.find((s) => s.key === "discover");
+    const { count: prospectCount } = await supabase
+      .from("sales_prospects")
+      .select("id", { count: "exact", head: true })
+      .eq("business_id", input.businessId)
+      .eq("campaign_id", input.campaignId);
+    const { count: activeJobCount } = await supabase
+      .from("sales_discovery_jobs")
+      .select("id", { count: "exact", head: true })
+      .eq("business_id", input.businessId)
+      .eq("campaign_id", input.campaignId)
+      .in("status", ["queued", "running"]);
+
+    if ((prospectCount ?? 0) > 0 && discoverStep?.status === "blocked") {
+      // Prospects already exist (e.g. CSV/URL batch import) — clear stale discovery block and proceed!
+      discoverStep.status = "completed";
+      discoverStep.detail = `Proceeding with ${prospectCount} existing prospect(s).`;
+      basePlan.executionStatus = "running";
+      basePlan.currentStage = "research";
+      needsExecutionStep = true;
+      executionSummary = `Unblocked campaign and resumed research for ${prospectCount} prospect(s).`;
+    } else if (
+      (discoverStep?.status === "blocked" || (prospectCount ?? 0) === 0) &&
+      (activeJobCount ?? 0) === 0
+    ) {
+      const provider = getFirstConfiguredSearchProvider();
+      if (provider) {
+        const jobRes = await createDiscoveryJob({
+          supabase,
+          adminUserId: input.actorUserId,
+          businessId: input.businessId,
+          campaignId: input.campaignId,
+          provider: provider.kind,
+          customQuery: basePlan.spec.searchQueries[0] ?? null,
+          searchQueries: basePlan.spec.searchQueries,
+          maxResults: Math.min(basePlan.spec.desiredProspectCount, 50),
+          enableAiEnrichment: true,
+        });
+        if (jobRes.ok) {
+          queuedDiscoveryJobId = jobRes.job.id;
+          needsExecutionStep = true;
+          basePlan.executionStatus = "running";
+          basePlan.currentStage = "discover";
+          if (discoverStep) {
+            discoverStep.status = "running";
+            discoverStep.detail = `Unblocked and queued live discovery via ${provider.kind}.`;
+          }
+          await supabase
+            .from("sales_campaigns")
+            .update({ provider: provider.kind })
+            .eq("id", input.campaignId)
+            .eq("business_id", input.businessId);
+          executionSummary = `Unblocked Prospect Discovery and queued live search via ${provider.kind}.`;
+        } else {
+          basePlan.executionStatus = "paused";
+          if (discoverStep) discoverStep.detail = jobRes.message;
+          executionSummary = jobRes.message;
+        }
+      } else {
+        basePlan.executionStatus = "paused";
+        if (discoverStep) {
+          discoverStep.status = "blocked";
+          discoverStep.detail =
+            "No live web search API key configured in this runtime (verify SALES_AGENT_TAVILY_API_KEY in Vercel Production and redeploy), or import prospects via CSV / URL batch.";
+        }
+        executionSummary =
+          "Cannot unblock Prospect Discovery yet: no live web search API key is available in this runtime. Run Settings → Live Provider Check to diagnose.";
+      }
+    } else {
+      basePlan.executionStatus = "running";
+      needsExecutionStep = true;
+    }
   } else if (intent.actionType === "cancel") {
     basePlan.executionStatus = "cancelled";
     await supabase
@@ -915,17 +1140,248 @@ export async function applyFollowUpInstructionToCampaign(input: {
       .eq("business_id", input.businessId)
       .eq("campaign_id", input.campaignId)
       .in("status", ["queued", "running", "paused"]);
+  } else if (intent.actionType === "discover_more") {
+    const provider = getFirstConfiguredSearchProvider();
+    if (!provider) {
+      executionSummary =
+        "Cannot discover more companies yet: no live web search API key is available in this runtime.";
+    } else {
+      const targetIndustries =
+        intent.newIndustries && intent.newIndustries.length > 0
+          ? Array.from(new Set([...basePlan.spec.targetIndustries, ...intent.newIndustries]))
+          : basePlan.spec.targetIndustries;
+      basePlan.spec.targetIndustries = targetIndustries;
+      const focusTerm =
+        intent.newIndustries && intent.newIndustries.length > 0
+          ? intent.newIndustries.join(" ")
+          : targetIndustries.slice(0, 2).join(" ");
+      const count = Math.max(5, Math.min(intent.requestedCount ?? 15, 40));
+      const newQueries = [
+        `${basePlan.spec.targetGeography} ${focusTerm} brands official website contact`,
+        `${basePlan.spec.targetGeography} ${focusTerm} online store WhatsApp support`,
+      ];
+      basePlan.spec.searchQueries = Array.from(new Set([...newQueries, ...basePlan.spec.searchQueries])).slice(0, 5);
+      const jobRes = await createDiscoveryJob({
+        supabase,
+        adminUserId: input.actorUserId,
+        businessId: input.businessId,
+        campaignId: input.campaignId,
+        provider: provider.kind,
+        customQuery: newQueries[0],
+        searchQueries: newQueries,
+        maxResults: count,
+        enableAiEnrichment: true,
+      });
+      if (jobRes.ok) {
+        queuedDiscoveryJobId = jobRes.job.id;
+        needsExecutionStep = true;
+        basePlan.executionStatus = "running";
+        basePlan.currentStage = "discover";
+        const dStep = basePlan.steps.find((s) => s.key === "discover");
+        if (dStep) {
+          dStep.status = "running";
+          dStep.detail = `Queued discovery for ${count} more ${focusTerm} businesses via ${provider.kind}.`;
+        }
+        executionSummary = `Queued discovery for up to ${count} more ${focusTerm} businesses via ${provider.kind}.`;
+      } else {
+        executionSummary = jobRes.message;
+      }
+    }
   } else if (intent.actionType === "update_min_score" && typeof intent.minScore === "number") {
     basePlan.spec.minQualificationScore = intent.minScore;
+    basePlan.executionStatus = "running";
+    needsExecutionStep = true;
+    const { count: eligibleCount } = await supabase
+      .from("sales_prospects")
+      .select("id", { count: "exact", head: true })
+      .eq("business_id", input.businessId)
+      .eq("campaign_id", input.campaignId)
+      .neq("review_status", "rejected")
+      .gte("latest_score", intent.minScore);
+    executionSummary = `Updated outreach threshold to ${intent.minScore}/100 (${eligibleCount ?? 0} active prospect(s) currently qualify). Click Run Next Steps to prepare any missing drafts.`;
   } else if (intent.actionType === "update_roles" && intent.targetRoles?.length) {
     basePlan.spec.targetRoles = intent.targetRoles;
-  } else if (intent.actionType === "filter_prospects" && intent.exclusionRule) {
-    basePlan.spec.exclusions = [...basePlan.spec.exclusions, intent.exclusionRule].slice(-10);
+    executionSummary = `Updated target decision-maker roles to: ${intent.targetRoles.join(", ")}. Applied to upcoming lookups.`;
+  } else if (intent.actionType === "filter_prospects") {
+    if (intent.exclusionRule) {
+      basePlan.spec.exclusions = [...basePlan.spec.exclusions, intent.exclusionRule].slice(-10);
+    }
+    if (intent.excludeAlreadyContacted || /already\s+contacted/i.test(input.instruction)) {
+      const contactedStages: SalesProspectRecord["pipeline_stage"][] = [
+        "contacted",
+        "responded",
+        "demo_scheduled",
+        "demo_completed",
+        "proposal_sent",
+        "negotiation",
+        "won",
+      ];
+      const { data: contactedProspects } = await supabase
+        .from("sales_prospects")
+        .select("id")
+        .eq("business_id", input.businessId)
+        .eq("campaign_id", input.campaignId)
+        .in("pipeline_stage", contactedStages);
+      const ids = (contactedProspects ?? []).map((p) => p.id);
+      if (ids.length > 0) {
+        await supabase
+          .from("sales_outreach_drafts")
+          .update({ status: "rejected" })
+          .eq("business_id", input.businessId)
+          .eq("campaign_id", input.campaignId)
+          .in("prospect_id", ids)
+          .in("status", ["draft", "edited"]);
+      }
+      executionSummary = `Excluded already-contacted companies (${ids.length} contacted prospect(s) skipped from pending unapproved drafts).`;
+    } else if (/employee/i.test(input.instruction)) {
+      executionSummary = `Saved exclusion rule ("${intent.exclusionRule ?? input.instruction}"). Note: headcount is not always publicly disclosed, so no prospect was removed without verified employee data.`;
+    } else {
+      executionSummary = `Saved exclusion rule: "${intent.exclusionRule ?? input.instruction}".`;
+    }
+  } else if (intent.actionType === "reprioritize") {
+    if (intent.priorityRule) {
+      basePlan.spec.additionalInstructions = intent.priorityRule;
+    }
+    if (intent.prioritizeVerifiedEmail || /verified\s+(?:business\s+)?email/i.test(input.instruction)) {
+      basePlan.spec.scoringWeights = normalizeExecutionScoringWeights({
+        ...basePlan.spec.scoringWeights,
+        decision_maker_accessibility: 20,
+        product_relevance: Math.max(10, basePlan.spec.scoringWeights.product_relevance - 5),
+        engagement_complexity: Math.max(5, basePlan.spec.scoringWeights.engagement_complexity - 5),
+      });
+      const { count: verifiedEmailCount } = await supabase
+        .from("sales_decision_makers")
+        .select("id", { count: "exact", head: true })
+        .eq("business_id", input.businessId)
+        .eq("campaign_id", input.campaignId)
+        .eq("verification_status", "verified")
+        .not("public_business_email", "is", null);
+      executionSummary = `Prioritised companies with verified business emails (boosted decision-maker accessibility weight to ${basePlan.spec.scoringWeights.decision_maker_accessibility}/100). ${verifiedEmailCount ?? 0} verified public email contact(s) currently identified in this campaign.`;
+    }
   } else if (intent.actionType === "rewrite_drafts" && intent.rewriteInstruction) {
     basePlan.spec.additionalInstructions = intent.rewriteInstruction;
+    if (business) {
+      // Rewrite unapproved drafts ONLY (never touch approved, copied/sent, or rejected drafts)
+      const { data: pendingDrafts } = await supabase
+        .from("sales_outreach_drafts")
+        .select("id, prospect_id")
+        .eq("business_id", input.businessId)
+        .eq("campaign_id", input.campaignId)
+        .in("status", ["draft", "edited"]);
+
+      const uniqueProspectIds = Array.from(new Set((pendingDrafts ?? []).map((d) => d.prospect_id)));
+      const batchIds = uniqueProspectIds.slice(0, 6);
+      let rewrittenProspects = 0;
+
+      for (const pid of batchIds) {
+        const [{ data: prospect }, { data: research }, { data: dm }, { data: score }] = await Promise.all([
+          supabase.from("sales_prospects").select("*").eq("id", pid).eq("business_id", input.businessId).maybeSingle(),
+          supabase.from("sales_research").select("*").eq("business_id", input.businessId).eq("campaign_id", input.campaignId).eq("prospect_id", pid).order("researched_at", { ascending: false }).limit(1).maybeSingle(),
+          supabase.from("sales_decision_makers").select("*").eq("business_id", input.businessId).eq("campaign_id", input.campaignId).eq("prospect_id", pid).order("is_primary", { ascending: false }).limit(1).maybeSingle(),
+          supabase.from("sales_scores").select("recommended_use_case").eq("business_id", input.businessId).eq("campaign_id", input.campaignId).eq("prospect_id", pid).order("scored_at", { ascending: false }).limit(1).maybeSingle(),
+        ]);
+        if (!prospect || !research) continue;
+        const rawFacts = Array.isArray(research.verified_facts) ? research.verified_facts : [];
+        const facts: EvidenceItem[] = (rawFacts as unknown[])
+          .filter(isSafeRecord)
+          .map((f) => ({
+            topic: (typeof f.topic === "string" ? f.topic : "products") as EvidenceItem["topic"],
+            kind: "verified_fact" as const,
+            claim: typeof f.claim === "string" ? f.claim : typeof f.quote === "string" ? f.quote : "",
+            quote: typeof f.quote === "string" ? f.quote : null,
+            sourceUrl: typeof f.url === "string" ? f.url : null,
+            pageType: typeof f.page_type === "string" ? f.page_type : null,
+            httpStatus: 200,
+            confidence: "high" as const,
+            retrievedAt: research.researched_at,
+          }))
+          .filter((f) => Boolean(f.quote || f.claim));
+        if (facts.length === 0) continue;
+
+        const primaryContact: DiscoveredDecisionMaker | null = dm
+          ? {
+              fullName: dm.full_name,
+              designation: dm.designation,
+              company: dm.company ?? prospect.business_name,
+              publicProfileUrl: dm.public_profile_url,
+              publicBusinessEmail: dm.public_business_email,
+              publicBusinessPhone: dm.public_business_phone,
+              sourceUrl: dm.source_url,
+              verificationStatus: dm.verification_status,
+              confidence: dm.confidence,
+              evidenceQuote: null,
+              isPrimary: dm.is_primary,
+              notes: dm.notes,
+            }
+          : null;
+
+        const out = await generatePersonalizedOutreach({
+          prospectName: prospect.business_name,
+          websiteUrl: prospect.website_url,
+          industry: prospect.industry,
+          senderBusiness: business as SalesBusinessRecord,
+          verifiedFacts: facts,
+          recommendedOpportunity:
+            score?.recommended_use_case ?? "AI WhatsApp support with customer memory",
+          primaryContact,
+          channels: basePlan.spec.preferredChannels,
+          rewriteInstruction: intent.rewriteInstruction,
+        });
+
+        if (out.drafts.length > 0) {
+          await supabase
+            .from("sales_outreach_drafts")
+            .delete()
+            .eq("business_id", input.businessId)
+            .eq("campaign_id", input.campaignId)
+            .eq("prospect_id", pid)
+            .in("status", ["draft", "edited"]);
+
+          await supabase.from("sales_outreach_drafts").insert(
+            out.drafts.map((d) => ({
+              business_id: input.businessId,
+              campaign_id: input.campaignId,
+              prospect_id: pid,
+              decision_maker_id: dm?.id ?? null,
+              channel: d.channel,
+              approach: d.approach,
+              subject: d.subject,
+              body: d.body,
+              verified_detail_referenced: d.verifiedDetailReferenced,
+              business_capability_referenced: d.businessCapabilityReferenced,
+              status: "draft" as const,
+              ai_model: out.model,
+              prompt_tokens: out.promptTokens,
+              completion_tokens: out.completionTokens,
+              estimated_cost_usd: out.estimatedCostUsd,
+              created_by: input.actorUserId,
+            })),
+          );
+          rewrittenProspects++;
+        }
+      }
+
+      const remaining = Math.max(0, uniqueProspectIds.length - batchIds.length);
+      executionSummary =
+        rewrittenProspects > 0
+          ? `Rewrote unapproved drafts for ${rewrittenProspects} prospect(s) using "${intent.rewriteInstruction}".${remaining > 0 ? ` ${remaining} more prospect(s) remain — run the instruction again to rewrite the next batch.` : ""} Approved and sent messages were untouched.`
+          : `Saved style instruction ("${intent.rewriteInstruction}") for upcoming drafts. No unapproved drafts with stored research evidence were found to rewrite.`;
+    }
   }
+
+  basePlan.refinements = [
+    ...basePlan.refinements.slice(-19),
+    { instruction: input.instruction, summary: executionSummary, at: nowIso },
+  ];
+  basePlan.lastCheckpointAt = nowIso;
 
   await saveCampaignPlanState(supabase, campaign as SalesCampaignRecord, basePlan, input.actorUserId);
 
-  return { ok: true, summary: intent.summary, actionType: intent.actionType };
+  return {
+    ok: true,
+    summary: executionSummary,
+    actionType: intent.actionType,
+    queuedDiscoveryJobId,
+    needsExecutionStep,
+  };
 }

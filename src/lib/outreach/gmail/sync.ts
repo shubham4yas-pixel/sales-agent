@@ -75,15 +75,15 @@ export function matchInboundMessageToThread(
     }
   }
 
-  // 3. Narrow subject + sender match (e.g. "Re: <subject>" from exact recipient email)
+  // 3. Narrow subject + sender match (e.g. "Re: <subject>" from exact recipient email; require >= 8 char subject)
   const inboundSubject = (getGmailHeader(inbound, "Subject") ?? "").toLowerCase();
   if (inboundSubject.startsWith("re:")) {
-    const bySenderAndSubject = outboundThreads.find(
-      (t) =>
-        t.recipient_email.toLowerCase() === fromAddr &&
-        t.subject &&
-        inboundSubject.includes(t.subject.toLowerCase().slice(0, 24)),
-    );
+    const bySenderAndSubject = outboundThreads.find((t) => {
+      if (t.recipient_email.toLowerCase() !== fromAddr || !t.subject) return false;
+      const cleanRef = t.subject.replace(/^(re:\s*)+/i, "").trim().toLowerCase();
+      if (cleanRef.length < 8) return false;
+      return inboundSubject.includes(cleanRef.slice(0, 24));
+    });
     if (bySenderAndSubject) {
       return { matched: bySenderAndSubject, matchReason: "recipient_email" };
     }
@@ -305,7 +305,7 @@ export async function syncGmailRepliesForBusiness(input: {
       : new Date().toISOString();
 
     // Persist inbound message record (deduplicated via unique business_id + gmail_message_id)
-    await db.from("sales_gmail_threads").insert({
+    const { error: inboundInsertErr } = await db.from("sales_gmail_threads").insert({
       business_id: input.businessId,
       campaign_id: match.matched.campaign_id,
       prospect_id: match.matched.prospect_id,
@@ -321,6 +321,10 @@ export async function syncGmailRepliesForBusiness(input: {
       replied_at: receivedAt,
       created_by: input.actorUserId ?? null,
     });
+    if (inboundInsertErr?.code === "23505") {
+      // Another concurrent sync already processed this inbound Gmail message
+      continue;
+    }
 
     await db
       .from("sales_gmail_threads")

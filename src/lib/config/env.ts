@@ -17,11 +17,15 @@ export interface SalesAgentRuntimeSummary {
   adminAllowlistConfigured: boolean;
   adminAllowlistCount: number;
   externalSearchConfigured: boolean;
+  configuredSearchProviders: string[];
   tavilyConfigured: boolean;
   serperConfigured: boolean;
   braveConfigured: boolean;
   browserProviderConfigured: boolean;
   emailProviderConfigured: boolean;
+  resendConfigured: boolean;
+  gmailConfigured: boolean;
+  anyEmailProviderConfigured: boolean;
   emailProviderName: "gmail" | "resend" | "none";
   emailFromConfigured: boolean;
   resendWebhookConfigured: boolean;
@@ -44,7 +48,14 @@ function assertServerOnly(fnName: string): void {
 
 function readOptionalEnv(rawValue: string | undefined): string | null {
   if (typeof rawValue !== "string") return null;
-  const trimmed = rawValue.trim();
+  let trimmed = rawValue.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
   return trimmed.length > 0 ? trimmed : null;
 }
 
@@ -215,12 +226,20 @@ export function getSalesAgentRuntimeSummary(): SalesAgentRuntimeSummary {
     adminAllowlistConfigured: allowlist.configured,
     adminAllowlistCount: allowlist.allowedEmails.size,
     externalSearchConfigured: tavilyConfigured || serperConfigured || braveConfigured,
+    configuredSearchProviders: [
+      tavilyConfigured ? "tavily" : null,
+      serperConfigured ? "serper" : null,
+      braveConfigured ? "brave" : null,
+    ].filter((item): item is string => item !== null),
     tavilyConfigured,
     serperConfigured,
     braveConfigured,
     browserProviderConfigured,
     emailProviderConfigured: resend.configured,
-    emailProviderName: resend.configured ? "resend" : gmail.configured ? "gmail" : "none",
+    resendConfigured: resend.configured,
+    gmailConfigured: gmail.configured,
+    anyEmailProviderConfigured: resend.configured || gmail.configured,
+    emailProviderName: gmail.configured ? "gmail" : resend.configured ? "resend" : "none",
     emailFromConfigured: resend.from !== null,
     resendWebhookConfigured: resend.webhookSecret !== null,
     gmailOAuthConfigured: gmail.oauthConfigured,

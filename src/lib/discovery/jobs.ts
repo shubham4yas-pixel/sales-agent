@@ -9,7 +9,11 @@ import type {
 } from "@/types/database";
 import { findDuplicateProspectForBusiness } from "./dedup";
 import { normalizeProspectCandidate } from "./normalizer";
-import { getSearchDiscoveryProvider } from "./providers/index";
+import {
+  getSearchDiscoveryProvider,
+  isLiveSearchProvider,
+  listConfiguredSearchProviders,
+} from "./providers/index";
 import { fetchPublicWebsite } from "./public-fetcher";
 import {
   UUID_REGEX,
@@ -178,6 +182,7 @@ export async function createDiscoveryJob(input: {
   provider: SalesDiscoveryProviderKind;
   candidates?: DiscoveryCandidate[];
   customQuery?: string | null;
+  searchQueries?: string[];
   maxResults?: number;
   enableAiEnrichment?: boolean;
 }): Promise<
@@ -218,14 +223,19 @@ export async function createDiscoveryJob(input: {
   let initialCursor: DiscoveryJobCursorState;
   let initialTotal = 0;
 
-  if (input.provider === "tavily") {
-    const providerImpl = getSearchDiscoveryProvider("tavily");
+  if (isLiveSearchProvider(input.provider)) {
+    const providerImpl = getSearchDiscoveryProvider(input.provider);
     if (!providerImpl || !providerImpl.isConfigured()) {
+      const envHint =
+        input.provider === "tavily"
+          ? "SALES_AGENT_TAVILY_API_KEY"
+          : input.provider === "serper"
+            ? "SALES_AGENT_SERPER_API_KEY"
+            : "SALES_AGENT_BRAVE_API_KEY";
       return {
         ok: false,
         status: 400,
-        message:
-          "Tavily web search requires SALES_AGENT_TAVILY_API_KEY in .env.local. Use CSV Import or URL Batch in the meantime.",
+        message: `${input.provider} web search requires ${envHint} in the server environment. Use CSV Import or URL Batch in the meantime.`,
       };
     }
 
@@ -265,7 +275,11 @@ export async function createDiscoveryJob(input: {
     };
   }
 
-  const maxResults = Math.max(1, Math.min(input.maxResults ?? 30, 40));
+  const maxResults = Math.max(1, Math.min(input.maxResults ?? 30, 50));
+  const normalizedQueries = (input.searchQueries ?? [])
+    .map((q) => q.trim())
+    .filter((q) => q.length > 0)
+    .slice(0, 5);
 
   const { data: inserted, error: insertError } = await input.supabase
     .from("sales_discovery_jobs")
@@ -276,6 +290,7 @@ export async function createDiscoveryJob(input: {
       status: "queued",
       query_params: {
         customQuery: input.customQuery?.trim() || null,
+        searchQueries: normalizedQueries,
         maxResults,
         enableAiEnrichment: input.enableAiEnrichment !== false,
       } as unknown as JsonValue,
@@ -561,15 +576,15 @@ export async function advanceDiscoveryJobStep(input: {
       };
     }
 
-    // Stage 1: Execute provider search once if needed (e.g. Tavily)
+    // Stage 1: Execute provider search once with fallback across configured live search providers
     if (cursor.stage === "searching" && !cursor.searchExecuted) {
-      const providerImpl = getSearchDiscoveryProvider(locked.provider);
-      if (!providerImpl || !providerImpl.isConfigured()) {
+      const configuredProviders = listConfiguredSearchProviders(locked.provider);
+      if (configuredProviders.length === 0) {
         const { data: failedSearchJob } = await input.supabase
           .from("sales_discovery_jobs")
           .update({
             status: "failed",
-            error_message: `Discovery provider "${locked.provider}" is not configured.`,
+            error_message: `No live web search provider is configured (requested "${locked.provider}"). Add SALES_AGENT_TAVILY_API_KEY, SALES_AGENT_SERPER_API_KEY, or SALES_AGENT_BRAVE_API_KEY in Vercel Production and redeploy.`,
             finished_at: new Date().toISOString(),
             step_lock_token: null,
             step_locked_until: null,
@@ -587,94 +602,53 @@ export async function advanceDiscoveryJobStep(input: {
         };
       }
 
-      try {
-        const maxResults =
-          typeof queryParams.maxResults === "number" ? queryParams.maxResults : 30;
-        const customQuery =
-          typeof queryParams.customQuery === "string" ? queryParams.customQuery : null;
+      const maxResults =
+        typeof queryParams.maxResults === "number" ? queryParams.maxResults : 30;
+      const customQuery =
+        typeof queryParams.customQuery === "string" ? queryParams.customQuery : null;
+      const searchQueries = Array.isArray(queryParams.searchQueries)
+        ? queryParams.searchQueries.filter((q): q is string => typeof q === "string" && q.trim().length > 0)
+        : undefined;
 
-        const searchResult = await providerImpl.search({
-          businessName: business.name,
-          businessIndustry: business.industry,
-          targetCountries: business.supported_countries ?? [],
-          targetIndustries: business.target_industries ?? [],
-          targetCountry: campaign.target_country,
-          targetLocation: campaign.target_location,
-          targetIndustry: campaign.target_industry,
-          targetBusinessType: campaign.target_business_type,
-          keywords: campaign.search_keywords ?? [],
-          maxResults,
-          customQuery,
-        });
+      const providerErrors: string[] = [];
+      let searchResult: Awaited<ReturnType<typeof configuredProviders[number]["search"]>> | null = null;
+      let providerUsed = locked.provider;
 
-        const nextStage =
-          searchResult.candidates.length > 0 ? "processing" : "completed";
-        const nextStatus: SalesDiscoveryJobStatus =
-          searchResult.candidates.length > 0 ? "running" : "completed";
+      for (const providerImpl of configuredProviders) {
+        try {
+          searchResult = await providerImpl.search({
+            businessName: business.name,
+            businessIndustry: business.industry,
+            targetCountries: business.supported_countries ?? [],
+            targetIndustries: business.target_industries ?? [],
+            targetCountry: campaign.target_country,
+            targetLocation: campaign.target_location,
+            targetIndustry: campaign.target_industry,
+            targetBusinessType: campaign.target_business_type,
+            keywords: campaign.search_keywords ?? [],
+            maxResults,
+            customQuery,
+            searchQueries,
+          });
+          providerUsed = providerImpl.kind;
+          if (searchResult.candidates.length > 0 || configuredProviders.length === 1) {
+            break;
+          }
+          providerErrors.push(`${providerImpl.kind} returned 0 candidates`);
+        } catch (err) {
+          providerErrors.push(
+            err instanceof Error ? err.message : `${providerImpl.kind} search failed.`,
+          );
+        }
+      }
 
-        const nextCursor: DiscoveryJobCursorState = {
-          stage: nextStage,
-          pendingItems: searchResult.candidates,
-          processedKeys: [],
-          batchSize: cursor.batchSize,
-          searchQueries: searchResult.queriesExecuted,
-          searchExecuted: true,
-          warnings: [...cursor.warnings, ...searchResult.warnings].slice(0, 20),
-        };
-
-        // Check if paused/cancelled while searching
-        const { data: latestBeforeCommit } = await input.supabase
-          .from("sales_discovery_jobs")
-          .select("status")
-          .eq("id", locked.id)
-          .single();
-
-        const preserveInterruptStatus =
-          latestBeforeCommit?.status === "paused" ||
-          latestBeforeCommit?.status === "cancelled"
-            ? latestBeforeCommit.status
-            : nextStatus;
-
-        const { data: savedSearchJob } = await input.supabase
-          .from("sales_discovery_jobs")
-          .update({
-            status: preserveInterruptStatus,
-            cursor_state: nextCursor as unknown as JsonValue,
-            total_items: searchResult.candidates.length,
-            candidates_found: searchResult.candidates.length,
-            finished_at:
-              preserveInterruptStatus === "completed" ? new Date().toISOString() : null,
-            step_lock_token: null,
-            step_locked_until: null,
-          })
-          .eq("id", locked.id)
-          .eq("business_id", locked.business_id)
-          .select("*")
-          .single();
-
-        await input.supabase
-          .from("sales_campaigns")
-          .update({
-            candidates_found:
-              (campaign.candidates_found ?? 0) + searchResult.candidates.length,
-          })
-          .eq("id", campaign.id)
-          .eq("business_id", business.id);
-
-        return {
-          ok: true,
-          job: toDiscoveryJobSummary(savedSearchJob ?? locked),
-          processedInStep: 0,
-          skippedReason: null,
-        };
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : "Public search provider failed.";
+      if (!searchResult) {
+        const message = providerErrors.join(" | ") || "Public search provider failed.";
         const { data: failedSearchJob } = await input.supabase
           .from("sales_discovery_jobs")
           .update({
             status: "failed",
-            error_message: message.slice(0, 300),
+            error_message: message.slice(0, 350),
             finished_at: new Date().toISOString(),
             step_lock_token: null,
             step_locked_until: null,
@@ -691,6 +665,73 @@ export async function advanceDiscoveryJobStep(input: {
           skippedReason: null,
         };
       }
+
+      const fallbackWarnings =
+        providerUsed !== locked.provider && providerErrors.length > 0
+          ? [`Primary provider failed (${providerErrors[0]}); fell back to ${providerUsed}.`]
+          : [];
+
+      const nextStage =
+        searchResult.candidates.length > 0 ? "processing" : "completed";
+      const nextStatus: SalesDiscoveryJobStatus =
+        searchResult.candidates.length > 0 ? "running" : "completed";
+
+      const nextCursor: DiscoveryJobCursorState = {
+        stage: nextStage,
+        pendingItems: searchResult.candidates,
+        processedKeys: [],
+        batchSize: cursor.batchSize,
+        searchQueries: searchResult.queriesExecuted,
+        searchExecuted: true,
+        warnings: [...cursor.warnings, ...fallbackWarnings, ...searchResult.warnings].slice(0, 20),
+      };
+
+      const { data: latestBeforeCommit } = await input.supabase
+        .from("sales_discovery_jobs")
+        .select("status")
+        .eq("id", locked.id)
+        .single();
+
+      const preserveInterruptStatus =
+        latestBeforeCommit?.status === "paused" ||
+        latestBeforeCommit?.status === "cancelled"
+          ? latestBeforeCommit.status
+          : nextStatus;
+
+      const { data: savedSearchJob } = await input.supabase
+        .from("sales_discovery_jobs")
+        .update({
+          provider: providerUsed,
+          status: preserveInterruptStatus,
+          cursor_state: nextCursor as unknown as JsonValue,
+          total_items: searchResult.candidates.length,
+          candidates_found: searchResult.candidates.length,
+          error_message: fallbackWarnings.length > 0 ? fallbackWarnings[0].slice(0, 300) : null,
+          finished_at:
+            preserveInterruptStatus === "completed" ? new Date().toISOString() : null,
+          step_lock_token: null,
+          step_locked_until: null,
+        })
+        .eq("id", locked.id)
+        .eq("business_id", locked.business_id)
+        .select("*")
+        .single();
+
+      await input.supabase
+        .from("sales_campaigns")
+        .update({
+          candidates_found:
+            (campaign.candidates_found ?? 0) + searchResult.candidates.length,
+        })
+        .eq("id", campaign.id)
+        .eq("business_id", business.id);
+
+      return {
+        ok: true,
+        job: toDiscoveryJobSummary(savedSearchJob ?? locked),
+        processedInStep: 0,
+        skippedReason: null,
+      };
     }
 
     // Stage 2: Process next chunk of pending candidates

@@ -38,7 +38,8 @@ async function DiscoverContent() {
       activeBusiness={activeBusiness}
       activeCampaign={activeCampaign}
       initialJobs={initialJobs}
-      tavilyConfigured={runtime.tavilyConfigured}
+      tavilyConfigured={runtime.externalSearchConfigured}
+      configuredSearchProviders={runtime.configuredSearchProviders}
       aiConfigured={runtime.aiConfigured}
     />
   );

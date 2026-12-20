@@ -29,6 +29,20 @@ const TAVILY_EXCLUDED_DOMAINS = [
   "ambitionbox.com",
   "reddit.com",
   "quora.com",
+  "yourstory.com",
+  "inc42.com",
+  "entrackr.com",
+  "livemint.com",
+  "moneycontrol.com",
+  "vogue.in",
+  "elle.in",
+  "amazon.in",
+  "amazon.com",
+  "flipkart.com",
+  "myntra.com",
+  "nykaa.com",
+  "meesho.com",
+  "shopify.com",
 ];
 
 interface TavilyResultItem {
@@ -44,6 +58,14 @@ interface TavilyApiResponse {
 }
 
 export function buildTavilySearchQueries(context: DiscoveryProviderSearchContext): string[] {
+  const maxQueryCount = context.maxResults >= 25 ? 3 : 2;
+  const supplied = (context.searchQueries ?? [])
+    .map((q) => q.trim())
+    .filter((q) => q.length > 0);
+  if (supplied.length > 0) {
+    return Array.from(new Set(supplied)).slice(0, maxQueryCount);
+  }
+
   const customQuery = context.customQuery?.trim();
   if (customQuery) {
     return [customQuery];
@@ -87,7 +109,7 @@ export function buildTavilySearchQueries(context: DiscoveryProviderSearchContext
     queries.push(`${context.businessName} target business customers official website`);
   }
 
-  return queries.slice(0, 2);
+  return queries.slice(0, maxQueryCount);
 }
 
 function inferCompanyNameFromTitleAndDomain(
@@ -128,8 +150,8 @@ export class TavilyDiscoveryProvider implements DiscoveryProvider {
     }
 
     const queries = buildTavilySearchQueries(context);
-    const targetCap = Math.max(1, Math.min(context.maxResults, 40));
-    const perQueryLimit = Math.min(20, Math.ceil(targetCap / queries.length) + 2);
+    const targetCap = Math.max(1, Math.min(context.maxResults, 50));
+    const perQueryLimit = Math.min(20, Math.ceil(targetCap / queries.length) + 3);
 
     const seenKeys = new Set<string>();
     const candidates: DiscoveryCandidate[] = [];
@@ -138,29 +160,57 @@ export class TavilyDiscoveryProvider implements DiscoveryProvider {
     for (const query of queries) {
       if (candidates.length >= targetCap) break;
 
-      const response = await fetch(TAVILY_SEARCH_ENDPOINT, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        signal: AbortSignal.timeout(DEFAULT_TAVILY_TIMEOUT_MS),
-        body: JSON.stringify({
-          query,
-          search_depth: "basic",
-          max_results: perQueryLimit,
-          include_answer: false,
-          include_raw_content: false,
-          exclude_domains: TAVILY_EXCLUDED_DOMAINS,
-        }),
-      });
+      let response: Response | null = null;
+      let lastErrorMessage: string | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await fetch(TAVILY_SEARCH_ENDPOINT, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`,
+            },
+            signal: AbortSignal.timeout(DEFAULT_TAVILY_TIMEOUT_MS),
+            body: JSON.stringify({
+              query,
+              search_depth: "basic",
+              max_results: perQueryLimit,
+              include_answer: false,
+              include_raw_content: false,
+              exclude_domains: TAVILY_EXCLUDED_DOMAINS,
+            }),
+          });
+        } catch (err) {
+          lastErrorMessage =
+            err instanceof Error && err.name === "TimeoutError"
+              ? "Tavily search timed out."
+              : "Network error reaching Tavily API.";
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          break;
+        }
+
+        if ((response.status === 429 || response.status >= 500) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 700));
+          continue;
+        }
+        break;
+      }
+
+      if (!response) {
+        throw new Error(`Tavily search request failed: ${lastErrorMessage ?? "unreachable"}`);
+      }
 
       if (!response.ok) {
         let safeDetail = `HTTP ${response.status}`;
         if (response.status === 401 || response.status === 403) {
-          safeDetail = "Tavily rejected the configured API key.";
+          safeDetail = "Tavily rejected the configured SALES_AGENT_TAVILY_API_KEY.";
         } else if (response.status === 429) {
           safeDetail = "Tavily rate limit reached.";
+        } else if (response.status === 432 || response.status === 433) {
+          safeDetail = "Tavily API usage or credit limit reached.";
         }
         throw new Error(`Tavily search request failed: ${safeDetail}`);
       }

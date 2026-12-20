@@ -91,6 +91,8 @@ export async function POST(request: NextRequest) {
       plan: created.plan,
       discoveryJobId: created.discoveryJobId,
       searchProviderUsed: created.searchProviderUsed,
+      usedAi: created.usedAi,
+      discoveryError: created.discoveryError,
     },
     { status: 201, headers: NO_STORE },
   );

@@ -24,7 +24,10 @@ import type { CampaignExecutionSnapshot } from "@/lib/data/execution";
 interface RuntimeFlags {
   aiConfigured: boolean;
   externalSearchConfigured: boolean;
+  configuredSearchProviders: string[];
   emailProviderConfigured: boolean;
+  gmailConnected: boolean;
+  gmailAddress: string | null;
   browserProviderConfigured: boolean;
   migration003Applied: boolean;
 }
@@ -115,6 +118,8 @@ export function CommandCentreClient({
           campaignId?: string;
           campaignName?: string;
           searchProviderUsed?: string | null;
+          usedAi?: boolean;
+          discoveryError?: string | null;
         };
         if (!res.ok || !json.ok || !json.campaignId) {
           setErrorMessage(json.error ?? "Unable to start campaign.");
@@ -122,11 +127,23 @@ export function CommandCentreClient({
           return;
         }
         setPrompt("");
-        setStatusMessage(
-          json.searchProviderUsed
-            ? `Campaign "${json.campaignName}" created and discovery queued via ${json.searchProviderUsed}.`
-            : `Campaign "${json.campaignName}" planned. Add a search API key in Settings or import URLs/CSV in Discover to populate prospects.`,
-        );
+        const plannerNote = json.usedAi ? "AI-planned" : "deterministic fallback planner (check Groq key in Settings)";
+        if (json.discoveryError) {
+          setErrorMessage(`Campaign "${json.campaignName}" created, but discovery failed to queue: ${json.discoveryError}`);
+          setStatusMessage(null);
+        } else if (json.searchProviderUsed) {
+          setStatusMessage(
+            `Campaign "${json.campaignName}" created (${plannerNote}). Starting discovery via ${json.searchProviderUsed}…`,
+          );
+          await refreshSnapshot(json.campaignId);
+          router.refresh();
+          await runExecutionStepsForCampaign(json.campaignId);
+          return;
+        } else {
+          setStatusMessage(
+            `Campaign "${json.campaignName}" created (${plannerNote}). No live web search key detected in this runtime — check Settings → Live Provider Check, or import URLs/CSV in Discover.`,
+          );
+        }
         await refreshSnapshot(json.campaignId);
         router.refresh();
       } catch {
@@ -152,7 +169,12 @@ export function CommandCentreClient({
             mode: "followup",
           }),
         });
-        const json = (await res.json()) as { ok: boolean; summary?: string; error?: string };
+        const json = (await res.json()) as {
+          ok: boolean;
+          summary?: string;
+          error?: string;
+          needsExecutionStep?: boolean;
+        };
         if (!res.ok || !json.ok) {
           setErrorMessage(json.error ?? "Could not apply instruction.");
           return;
@@ -190,15 +212,15 @@ export function CommandCentreClient({
     }
   }
 
-  async function runExecutionSteps() {
-    if (!businessId || !snapshot || isRunningLoop) return;
+  async function runExecutionStepsForCampaign(campaignId: string) {
+    if (!businessId || isRunningLoop) return;
     setErrorMessage(null);
     setIsRunningLoop(true);
-    setStatusMessage("Executing checkpointed AI research, scoring, and outreach drafting...");
+    setStatusMessage("Executing checkpointed AI discovery, research, scoring, and outreach drafting...");
     try {
       // Bounded loop inside the open session; state checkpoints after every step in PostgreSQL
       for (let i = 0; i < 30; i++) {
-        const res = await fetch(`/api/campaigns/${encodeURIComponent(snapshot.campaignId)}/execute`, {
+        const res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/execute`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ businessId, action: "step", maxProspectsInStep: 2 }),
@@ -211,10 +233,11 @@ export function CommandCentreClient({
         };
         if (!res.ok || !json.ok) {
           setErrorMessage(json.message ?? "Execution step failed.");
+          setStatusMessage(null);
           break;
         }
         setStatusMessage(json.message ?? "Step completed.");
-        await refreshSnapshot(snapshot.campaignId);
+        await refreshSnapshot(campaignId);
         if (json.done || json.status === "paused" || json.status === "cancelled" || json.status === "awaiting_approval") {
           break;
         }
@@ -225,6 +248,11 @@ export function CommandCentreClient({
     } finally {
       setIsRunningLoop(false);
     }
+  }
+
+  async function runExecutionSteps() {
+    if (!snapshot) return;
+    await runExecutionStepsForCampaign(snapshot.campaignId);
   }
 
   const executionStatus = snapshot?.plan?.executionStatus ?? (snapshot ? "active" : "idle");
@@ -255,12 +283,24 @@ export function CommandCentreClient({
               tone={runtime.aiConfigured ? "success" : "warning"}
             />
             <StatusBadge
-              label={runtime.externalSearchConfigured ? "Web Search Live" : "CSV/URL Discovery"}
-              tone={runtime.externalSearchConfigured ? "success" : "info"}
+              label={
+                runtime.externalSearchConfigured
+                  ? `Search: ${runtime.configuredSearchProviders.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("/")}`
+                  : "Search Key Needed"
+              }
+              tone={runtime.externalSearchConfigured ? "success" : "warning"}
             />
             <StatusBadge
-              label={runtime.emailProviderConfigured ? "Resend Connected" : "Email Key Needed"}
-              tone={runtime.emailProviderConfigured ? "success" : "warning"}
+              label={
+                runtime.gmailConnected && runtime.emailProviderConfigured
+                  ? "Gmail & Resend Ready"
+                  : runtime.gmailConnected
+                    ? `Gmail Connected`
+                    : runtime.emailProviderConfigured
+                      ? "Resend Connected"
+                      : "Email Setup Needed"
+              }
+              tone={runtime.gmailConnected || runtime.emailProviderConfigured ? "success" : "warning"}
             />
             <StatusBadge label="Approval Gate On" tone="info" />
           </div>
@@ -393,6 +433,46 @@ export function CommandCentreClient({
                 </button>
               </div>
             </div>
+
+            {/* Blocked discovery recovery banner */}
+            {snapshot.plan?.steps?.some((s) => s.key === "discover" && s.status === "blocked") ? (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+                <div className="space-y-0.5">
+                  <p className="font-semibold">
+                    {runtime.externalSearchConfigured
+                      ? `Live search (${runtime.configuredSearchProviders.join(", ")}) is now detected — this campaign can be unblocked.`
+                      : "Prospect Discovery is blocked: no live web search API key is present in this runtime."}
+                  </p>
+                  <p className="text-[11px] opacity-90">
+                    {runtime.externalSearchConfigured
+                      ? "Click Unblock & Start Discovery to clear the stale checkpoint and begin searching."
+                      : "Confirm SALES_AGENT_TAVILY_API_KEY is enabled for Vercel Production and redeploy, then check Settings."}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {runtime.externalSearchConfigured ? (
+                    <button
+                      type="button"
+                      disabled={isRunningLoop}
+                      onClick={async () => {
+                        await controlExecution("resume");
+                        await runExecutionSteps();
+                      }}
+                      className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                    >
+                      Unblock &amp; Start Discovery
+                    </button>
+                  ) : (
+                    <Link
+                      href="/settings"
+                      className="rounded-lg border border-amber-600/40 px-3 py-1.5 text-xs font-semibold hover:bg-amber-500/15"
+                    >
+                      Check Provider Readiness →
+                    </Link>
+                  )}
+                </div>
+              </div>
+            ) : null}
 
             {/* Contextual follow-up command bar */}
             <div className="mt-4 flex flex-col gap-2 sm:flex-row">
@@ -580,7 +660,9 @@ export function CommandCentreClient({
                         ) : null}
                         <div className="text-[11px] text-[var(--sa-muted)]">
                           {p.primary_contact_role ?? "Pending lookup"}
-                          {p.primary_contact_email ? ` · ${p.primary_contact_email}` : ""}
+                          {p.primary_contact_email
+                            ? ` · ${p.primary_contact_email}${p.primary_contact_email_verified ? " (verified)" : ""}`
+                            : ""}
                         </div>
                         {p.primary_profile_url ? (
                           <a

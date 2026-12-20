@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifySalesAgentAdminAccess } from "@/lib/auth/admin";
 import { UUID_REGEX } from "@/lib/discovery/types";
 import { dispatchApprovedDraft } from "@/lib/outreach/executor";
+import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
@@ -41,8 +42,15 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = await createServerSupabaseClient();
+  let adminSupabase = null;
+  try {
+    adminSupabase = getSupabaseAdminClient();
+  } catch {
+    adminSupabase = null;
+  }
   const result = await dispatchApprovedDraft({
     supabase,
+    adminSupabase,
     businessId,
     campaignId,
     prospectId,

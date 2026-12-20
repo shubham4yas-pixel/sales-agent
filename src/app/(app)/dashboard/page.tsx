@@ -6,6 +6,7 @@ import { getSalesAgentRuntimeSummary } from "@/lib/config/env";
 import { getAppContext } from "@/lib/data/context";
 import { getCampaignExecutionSnapshot } from "@/lib/data/execution";
 import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities";
+import { getSafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -20,7 +21,12 @@ async function DashboardContent() {
 
   const runtime = getSalesAgentRuntimeSummary();
   const supabase = await createServerSupabaseClient();
-  const caps = await detectExecutionSchemaCapabilities(supabase);
+  const [caps, gmailStatus] = await Promise.all([
+    detectExecutionSchemaCapabilities(supabase),
+    context.activeBusiness
+      ? getSafeGmailConnectionStatus(context.activeBusiness.id)
+      : Promise.resolve(null),
+  ]);
 
   const snapshot =
     context.activeBusiness && context.activeCampaign
@@ -39,7 +45,10 @@ async function DashboardContent() {
       runtime={{
         aiConfigured: runtime.aiConfigured,
         externalSearchConfigured: runtime.externalSearchConfigured,
-        emailProviderConfigured: runtime.emailProviderConfigured,
+        configuredSearchProviders: runtime.configuredSearchProviders,
+        emailProviderConfigured: runtime.resendConfigured,
+        gmailConnected: Boolean(gmailStatus?.connected),
+        gmailAddress: gmailStatus?.gmailAddress ?? null,
         browserProviderConfigured: runtime.browserProviderConfigured,
         migration003Applied: caps.migration003Applied,
       }}
