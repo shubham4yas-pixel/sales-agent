@@ -1,0 +1,327 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { CheckCircle2, Mail, RefreshCw, ShieldAlert, Unlink } from "lucide-react";
+import { Card } from "@/components/ui/Card";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import type { SafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
+
+const CALLBACK_MESSAGES: Record<string, { text: string; isError: boolean }> = {
+  connected: { text: "Gmail connected successfully via Google OAuth 2.0.", isError: false },
+  access_denied: { text: "Google OAuth consent was cancelled.", isError: true },
+  wrong_account: {
+    text: "Rejected: the selected Google account does not match SALES_AGENT_GMAIL_ALLOWED_EMAIL.",
+    isError: true,
+  },
+  missing_scopes: {
+    text: "Rejected: both gmail.send and gmail.readonly scopes must be granted.",
+    isError: true,
+  },
+  invalid_state: {
+    text: "Security check failed (expired or invalid OAuth state). Please try connecting again.",
+    isError: true,
+  },
+  oauth_unconfigured: {
+    text: "Add SALES_AGENT_GOOGLE_CLIENT_ID, SALES_AGENT_GOOGLE_CLIENT_SECRET, and NEXT_PUBLIC_SITE_URL first.",
+    isError: true,
+  },
+  encryption_unconfigured: {
+    text: "Add SALES_AGENT_TOKEN_ENCRYPTION_KEY (32+ chars; e.g. openssl rand -hex 32) before connecting.",
+    isError: true,
+  },
+  migration_required: {
+    text: "Run docs/migrations/004_gmail_integration.sql in the SalesAgent Supabase SQL Editor first.",
+    isError: true,
+  },
+  token_exchange_failed: { text: "Google token exchange failed. Verify redirect URI and client secret.", isError: true },
+  profile_failed: { text: "Connected token could not read Gmail profile. Check Gmail API is enabled.", isError: true },
+  save_failed: { text: "Unable to save encrypted Gmail connection.", isError: true },
+  missing_code: { text: "Google callback did not include an authorization code.", isError: true },
+  invalid_business: { text: "Invalid business selection.", isError: true },
+  oauth_error: { text: "Google returned an OAuth error. Verify test-user access in Google Cloud.", isError: true },
+  unauthorized: { text: "Administrator session required to connect Gmail.", isError: true },
+};
+
+export function GmailConnectionCard({
+  businessId,
+  businessName,
+  initialStatus,
+  resendConfigured,
+  callbackCode,
+}: {
+  businessId: string | null;
+  businessName: string | null;
+  initialStatus: SafeGmailConnectionStatus;
+  resendConfigured: boolean;
+  callbackCode?: string | null;
+}) {
+  const router = useRouter();
+  const [status, setStatus] = useState<SafeGmailConnectionStatus>(initialStatus);
+  const banner = callbackCode ? CALLBACK_MESSAGES[callbackCode] ?? null : null;
+  const [feedback, setFeedback] = useState<string | null>(banner && !banner.isError ? banner.text : null);
+  const [error, setError] = useState<string | null>(banner && banner.isError ? banner.text : null);
+  const [isPending, startTransition] = useTransition();
+
+  const canConnect =
+    Boolean(businessId) &&
+    status.oauthConfigured &&
+    status.encryptionConfigured &&
+    status.schemaReady;
+
+  async function refreshStatus() {
+    if (!businessId) return;
+    const res = await fetch(
+      `/api/integrations/gmail/status?businessId=${encodeURIComponent(businessId)}`,
+      { cache: "no-store" },
+    );
+    if (res.ok) {
+      const json = (await res.json()) as { ok: boolean; status?: SafeGmailConnectionStatus };
+      if (json.ok && json.status) setStatus(json.status);
+    }
+  }
+
+  function handleDisconnect() {
+    if (!businessId) return;
+    setError(null);
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await fetch("/api/integrations/gmail/disconnect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ businessId }),
+      });
+      const json = (await res.json()) as { ok: boolean; message?: string };
+      if (json.ok) {
+        setFeedback(json.message ?? "Gmail disconnected.");
+        await refreshStatus();
+        router.refresh();
+      } else {
+        setError(json.message ?? "Failed to disconnect Gmail.");
+      }
+    });
+  }
+
+  function handleSyncReplies() {
+    if (!businessId) return;
+    setError(null);
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await fetch("/api/integrations/gmail/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ businessId }),
+      });
+      const json = (await res.json()) as { ok: boolean; message?: string };
+      if (json.ok) {
+        setFeedback(json.message ?? "Reply sync complete.");
+        await refreshStatus();
+        router.refresh();
+      } else {
+        setError(json.message ?? "Reply sync failed.");
+      }
+    });
+  }
+
+  function handleSetDefault(defaultProvider: "gmail" | "resend") {
+    if (!businessId) return;
+    setError(null);
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await fetch("/api/integrations/gmail/default", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ businessId, defaultProvider }),
+      });
+      const json = (await res.json()) as { ok: boolean; message?: string };
+      if (json.ok) {
+        setFeedback(json.message ?? "Default sender updated.");
+        await refreshStatus();
+        router.refresh();
+      } else {
+        setError(json.message ?? "Unable to update default sender.");
+      }
+    });
+  }
+
+  return (
+    <Card className="space-y-4 p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)] text-indigo-600 dark:text-indigo-400">
+            <Mail className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <h2 className="text-base font-semibold text-[var(--sa-ink)]">
+              Gmail API Connection (OAuth 2.0)
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--sa-muted)]">
+              Send approved outreach &amp; track replies for{" "}
+              <strong>{businessName ?? "your active business"}</strong> using minimal scopes (
+              <code className="font-mono">gmail.send</code>,{" "}
+              <code className="font-mono">gmail.readonly</code>). Tokens are encrypted server-side with AES-256-GCM.
+            </p>
+          </div>
+        </div>
+        <StatusBadge
+          label={
+            status.connected
+              ? "Connected"
+              : status.status === "revoked"
+                ? "Re-auth Required"
+                : status.status === "error"
+                  ? "Error"
+                  : status.status === "disconnected"
+                    ? "Disconnected"
+                    : "Not Connected"
+          }
+          tone={
+            status.connected
+              ? "success"
+              : status.status === "revoked" || status.status === "error"
+                ? "danger"
+                : "warning"
+          }
+        />
+      </div>
+
+      <dl className="grid gap-2.5 text-xs sm:grid-cols-2">
+        <div className="rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/50 p-3">
+          <dt className="text-[var(--sa-muted)]">Connected Gmail Address</dt>
+          <dd className="mt-0.5 font-mono font-semibold text-[var(--sa-ink)]">
+            {status.gmailAddress ?? "None connected"}
+          </dd>
+          {status.allowedEmail ? (
+            <p className="mt-1 text-[10px] text-[var(--sa-muted)]">
+              Allowed account: {status.allowedEmail}
+            </p>
+          ) : null}
+        </div>
+        <div className="rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/50 p-3">
+          <dt className="text-[var(--sa-muted)]">Last Successful Connection</dt>
+          <dd className="mt-0.5 font-mono text-[var(--sa-ink)]">
+            {status.lastConnectedAt
+              ? new Date(status.lastConnectedAt).toLocaleString()
+              : "Never"}
+          </dd>
+          <p className="mt-1 text-[10px] text-[var(--sa-muted)]">
+            Last reply sync:{" "}
+            {status.lastSyncedAt ? new Date(status.lastSyncedAt).toLocaleString() : "Never"}
+          </p>
+        </div>
+      </dl>
+
+      <div className="grid gap-2 text-xs sm:grid-cols-3">
+        <div className="flex items-center justify-between rounded-lg border border-[var(--sa-border)] px-3 py-2">
+          <span className="text-[var(--sa-muted)]">Google OAuth env</span>
+          <StatusBadge
+            label={status.oauthConfigured ? "Ready" : "Missing"}
+            tone={status.oauthConfigured ? "success" : "warning"}
+          />
+        </div>
+        <div className="flex items-center justify-between rounded-lg border border-[var(--sa-border)] px-3 py-2">
+          <span className="text-[var(--sa-muted)]">Token Encryption</span>
+          <StatusBadge
+            label={status.encryptionConfigured ? "AES-256-GCM" : "Key Missing"}
+            tone={status.encryptionConfigured ? "success" : "warning"}
+          />
+        </div>
+        <div className="flex items-center justify-between rounded-lg border border-[var(--sa-border)] px-3 py-2">
+          <span className="text-[var(--sa-muted)]">Migration 004</span>
+          <StatusBadge
+            label={status.schemaReady ? "Applied" : "SQL Pending"}
+            tone={status.schemaReady ? "success" : "warning"}
+          />
+        </div>
+      </div>
+
+      {status.connected ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/40 px-3.5 py-2.5 text-xs">
+          <span className="text-[var(--sa-muted)]">Default email sender:</span>
+          <button
+            type="button"
+            disabled={isPending}
+            onClick={() => handleSetDefault("gmail")}
+            className={`rounded-lg px-2.5 py-1 font-medium ${
+              status.isDefaultSender
+                ? "bg-indigo-600 text-white"
+                : "border border-[var(--sa-border)] text-[var(--sa-ink-secondary)]"
+            }`}
+          >
+            Gmail ({status.gmailAddress})
+          </button>
+          <button
+            type="button"
+            disabled={isPending || !resendConfigured}
+            onClick={() => handleSetDefault("resend")}
+            className={`rounded-lg px-2.5 py-1 font-medium disabled:opacity-50 ${
+              !status.isDefaultSender && resendConfigured
+                ? "bg-indigo-600 text-white"
+                : "border border-[var(--sa-border)] text-[var(--sa-ink-secondary)]"
+            }`}
+          >
+            Resend {!resendConfigured ? "(not configured)" : ""}
+          </button>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {canConnect ? (
+          <a
+            href={`/api/integrations/gmail/connect?businessId=${encodeURIComponent(businessId!)}`}
+            className="sa-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+          >
+            <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{status.connected ? "Reconnect Gmail" : "Connect Gmail Account"}</span>
+          </a>
+        ) : (
+          <span className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            Configure Google OAuth env vars, encryption key, and run migration 004 to enable Connect. See{" "}
+            <code className="font-mono">docs/GMAIL_SETUP.md</code>.
+          </span>
+        )}
+
+        {status.connected ? (
+          <>
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={handleSyncReplies}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--sa-border-strong)] px-3.5 py-2 text-xs font-medium text-[var(--sa-ink)] hover:bg-[var(--sa-surface-subtle)] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Sync Replies Now</span>
+            </button>
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={handleDisconnect}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 px-3.5 py-2 text-xs font-medium text-rose-600 hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-300"
+            >
+              <Unlink className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Disconnect</span>
+            </button>
+          </>
+        ) : null}
+      </div>
+
+      {status.lastError || status.lastSyncError ? (
+        <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+          {status.lastError || status.lastSyncError}
+        </p>
+      ) : null}
+      {feedback ? (
+        <p role="status" className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{feedback}</span>
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="flex items-center gap-2 rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+          <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
+        </p>
+      ) : null}
+    </Card>
+  );
+}

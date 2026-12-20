@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, MessageSquareReply, ShieldAlert, Sparkles } from "lucide-react";
+import { CheckCircle2, MessageSquareReply, RefreshCw, ShieldAlert, Sparkles } from "lucide-react";
 import { completeFollowupAction } from "@/app/actions/outreach";
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -33,12 +33,16 @@ export function FollowupsClient({
   prospects,
   followups,
   replies,
+  gmailConnected,
+  gmailAddress,
 }: {
   businessId: string;
   campaignId: string;
   prospects: Array<{ id: string; business_name: string }>;
   followups: FollowupRow[];
   replies: ReplyActivityRow[];
+  gmailConnected: boolean;
+  gmailAddress: string | null;
 }) {
   const router = useRouter();
   const [prospectId, setProspectId] = useState(prospects[0]?.id ?? "");
@@ -100,11 +104,47 @@ export function FollowupsClient({
     });
   }
 
+  function syncGmailReplies() {
+    setError(null);
+    setFeedback(null);
+    startTransition(async () => {
+      try {
+        const res = await fetch("/api/integrations/gmail/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ businessId }),
+        });
+        const json = (await res.json()) as { ok: boolean; message?: string };
+        if (json.ok) {
+          setFeedback(json.message ?? "Gmail reply sync completed.");
+          router.refresh();
+        } else {
+          setError(json.message ?? "Gmail reply sync failed.");
+        }
+      } catch {
+        setError("Network error syncing Gmail replies.");
+      }
+    });
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Replies & Follow-up Intelligence"
-        description="Log and AI-classify replies across 8 categories. Opt-outs and negative responses immediately halt follow-ups and suppress future outreach."
+        description="Log and AI-classify replies across 8 categories, or sync incremental replies directly from connected Gmail threads. Opt-outs and negative responses immediately halt follow-ups."
+        actions={
+          gmailConnected ? (
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={syncGmailReplies}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--sa-border-strong)] bg-[var(--sa-surface)] px-3.5 py-2 text-xs font-medium text-[var(--sa-ink)] hover:bg-[var(--sa-surface-subtle)] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Sync Gmail Replies ({gmailAddress})</span>
+            </button>
+          ) : null
+        }
       />
 
       <Card className="space-y-4 p-5">

@@ -22,9 +22,12 @@ export interface SalesAgentRuntimeSummary {
   braveConfigured: boolean;
   browserProviderConfigured: boolean;
   emailProviderConfigured: boolean;
-  emailProviderName: "resend" | "none";
+  emailProviderName: "gmail" | "resend" | "none";
   emailFromConfigured: boolean;
   resendWebhookConfigured: boolean;
+  gmailOAuthConfigured: boolean;
+  gmailEncryptionConfigured: boolean;
+  gmailAllowedEmail: string | null;
   whatsappConfigured: boolean;
   unsubscribeSecretConfigured: boolean;
   cronSecretConfigured: boolean;
@@ -126,6 +129,40 @@ export function getSalesAgentResendConfig(): {
   };
 }
 
+export function getSalesAgentGmailConfig(): {
+  clientId: string | null;
+  clientSecret: string | null;
+  redirectUri: string | null;
+  allowedEmail: string | null;
+  encryptionKey: string | null;
+  oauthConfigured: boolean;
+  encryptionConfigured: boolean;
+  configured: boolean;
+} {
+  assertServerOnly("getSalesAgentGmailConfig");
+  const clientId = readOptionalEnv(process.env.SALES_AGENT_GOOGLE_CLIENT_ID);
+  const clientSecret = readOptionalEnv(process.env.SALES_AGENT_GOOGLE_CLIENT_SECRET);
+  const siteOrigin = getPublicSiteOrigin();
+  const redirectUri =
+    readOptionalEnv(process.env.SALES_AGENT_GMAIL_REDIRECT_URI) ??
+    (siteOrigin ? `${siteOrigin}/api/integrations/gmail/callback` : null);
+  const allowedEmail =
+    readOptionalEnv(process.env.SALES_AGENT_GMAIL_ALLOWED_EMAIL)?.toLowerCase() ?? null;
+  const encryptionKey = readOptionalEnv(process.env.SALES_AGENT_TOKEN_ENCRYPTION_KEY);
+  const oauthConfigured = Boolean(clientId && clientSecret && redirectUri);
+  const encryptionConfigured = Boolean(encryptionKey && encryptionKey.length >= 32);
+  return {
+    clientId,
+    clientSecret,
+    redirectUri,
+    allowedEmail,
+    encryptionKey,
+    oauthConfigured,
+    encryptionConfigured,
+    configured: oauthConfigured && encryptionConfigured,
+  };
+}
+
 export function getSalesAgentWhatsAppConfig(): {
   token: string | null;
   phoneId: string | null;
@@ -164,6 +201,7 @@ export function getSalesAgentRuntimeSummary(): SalesAgentRuntimeSummary {
   const braveConfigured = getSalesAgentBraveApiKey() !== null;
   const browserProviderConfigured = getSalesAgentBrowserProviderConfig().configured;
   const resend = getSalesAgentResendConfig();
+  const gmail = getSalesAgentGmailConfig();
   const whatsapp = getSalesAgentWhatsAppConfig();
 
   return {
@@ -182,9 +220,12 @@ export function getSalesAgentRuntimeSummary(): SalesAgentRuntimeSummary {
     braveConfigured,
     browserProviderConfigured,
     emailProviderConfigured: resend.configured,
-    emailProviderName: resend.configured ? "resend" : "none",
+    emailProviderName: resend.configured ? "resend" : gmail.configured ? "gmail" : "none",
     emailFromConfigured: resend.from !== null,
     resendWebhookConfigured: resend.webhookSecret !== null,
+    gmailOAuthConfigured: gmail.oauthConfigured,
+    gmailEncryptionConfigured: gmail.encryptionConfigured,
+    gmailAllowedEmail: gmail.allowedEmail,
     whatsappConfigured: whatsapp.configured,
     unsubscribeSecretConfigured: getSalesAgentUnsubscribeSecret() !== null,
     cronSecretConfigured: getSalesAgentCronSecret() !== null,

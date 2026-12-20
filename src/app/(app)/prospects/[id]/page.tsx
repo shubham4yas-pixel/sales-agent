@@ -4,6 +4,7 @@ import { ProspectResearchClient } from "@/components/prospects/ProspectResearchC
 import { getSalesAgentRuntimeSummary } from "@/lib/config/env";
 import { getAppContext } from "@/lib/data/context";
 import { UUID_REGEX } from "@/lib/discovery/types";
+import { getSafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = { title: "Prospect Execution Dossier" };
@@ -80,7 +81,10 @@ export default async function ProspectResearchPage({
         .limit(1)
         .maybeSingle();
 
-  const runtime = getSalesAgentRuntimeSummary();
+  const [runtime, gmailStatus] = await Promise.all([
+    Promise.resolve(getSalesAgentRuntimeSummary()),
+    getSafeGmailConnectionStatus(businessId),
+  ]);
 
   return (
     <ProspectResearchClient
@@ -93,6 +97,13 @@ export default async function ProspectResearchPage({
       activities={activitiesRes.data ?? []}
       followups={followupsRes.data ?? []}
       emailProviderConfigured={runtime.emailProviderConfigured}
+      gmailConnected={gmailStatus.connected}
+      gmailAddress={gmailStatus.gmailAddress}
+      defaultEmailProvider={
+        gmailStatus.connected && (gmailStatus.isDefaultSender || !runtime.emailProviderConfigured)
+          ? "gmail"
+          : "resend"
+      }
     />
   );
 }

@@ -27,6 +27,10 @@ export async function POST(request: NextRequest) {
   const prospectId = typeof body.prospectId === "string" ? body.prospectId.trim() : "";
   const draftId = typeof body.draftId === "string" ? body.draftId.trim() : "";
   const mode = body.mode === "send_email" ? "send_email" : "confirm_manual_sent";
+  const emailProvider =
+    body.emailProvider === "gmail" || body.emailProvider === "resend" || body.emailProvider === "auto"
+      ? body.emailProvider
+      : "auto";
   const recipientEmailOverride =
     typeof body.recipientEmail === "string" && body.recipientEmail.trim()
       ? body.recipientEmail.trim()
@@ -45,6 +49,7 @@ export async function POST(request: NextRequest) {
     draftId,
     actorUserId: access.user.id,
     mode,
+    emailProvider,
     recipientEmailOverride,
   });
 

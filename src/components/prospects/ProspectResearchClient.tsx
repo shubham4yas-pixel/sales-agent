@@ -46,16 +46,23 @@ function DraftEditor({
   draft,
   scope,
   emailProviderConfigured,
+  gmailConnected,
+  gmailAddress,
+  defaultEmailProvider,
   primaryEmail,
 }: {
   draft: SalesOutreachDraftRecord;
   scope: Scope;
   emailProviderConfigured: boolean;
+  gmailConnected: boolean;
+  gmailAddress: string | null;
+  defaultEmailProvider: "gmail" | "resend";
   primaryEmail: string | null;
 }) {
   const router = useRouter();
   const [subject, setSubject] = useState(draft.subject ?? "");
   const [body, setBody] = useState(draft.body);
+  const [emailProvider, setEmailProvider] = useState<"gmail" | "resend">(defaultEmailProvider);
   const [approved, setApproved] = useState(draft.status === "approved" || draft.status === "copied");
   const [message, setMessage] = useState("");
   const [pending, startTransition] = useTransition();
@@ -81,6 +88,7 @@ function DraftEditor({
             ...scope,
             draftId: draft.id,
             mode,
+            emailProvider,
             recipientEmail: primaryEmail,
           }),
         });
@@ -92,6 +100,8 @@ function DraftEditor({
       }
     });
   }
+
+  const providerReady = emailProvider === "gmail" ? gmailConnected : emailProviderConfigured;
 
   return (
     <Card className="space-y-3 p-4">
@@ -176,16 +186,35 @@ function DraftEditor({
           <ClipboardCopy className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
           Copy
         </button>
-        {approved && draft.channel === "email" && primaryEmail ? (
-          <button
-            type="button"
-            disabled={pending || !emailProviderConfigured}
-            className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-            onClick={() => dispatch("send_email")}
-          >
-            <Mail className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
-            {emailProviderConfigured ? "Send via Resend" : "Resend key missing"}
-          </button>
+        {approved && draft.status !== "copied" && draft.channel === "email" && primaryEmail ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={emailProvider}
+              onChange={(e) => setEmailProvider(e.target.value as "gmail" | "resend")}
+              aria-label="Email sending provider"
+              className="rounded-lg border border-[var(--sa-border)] bg-[var(--sa-canvas)] px-2 py-1.5 text-xs text-[var(--sa-ink)]"
+            >
+              <option value="gmail">
+                Gmail {gmailConnected ? `(${gmailAddress})` : "(disconnected)"}
+              </option>
+              <option value="resend">
+                Resend {emailProviderConfigured ? "" : "(missing key)"}
+              </option>
+            </select>
+            <button
+              type="button"
+              disabled={pending || !providerReady}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+              onClick={() => dispatch("send_email")}
+            >
+              <Mail className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
+              {providerReady
+                ? `Send via ${emailProvider === "gmail" ? "Gmail" : "Resend"}`
+                : emailProvider === "gmail"
+                  ? "Connect Gmail"
+                  : "Resend missing"}
+            </button>
+          </div>
         ) : null}
         {approved ? (
           <button
@@ -218,6 +247,9 @@ export function ProspectResearchClient({
   activities,
   followups,
   emailProviderConfigured,
+  gmailConnected,
+  gmailAddress,
+  defaultEmailProvider,
 }: {
   scope: Scope;
   prospect: SalesProspectRecord;
@@ -228,6 +260,9 @@ export function ProspectResearchClient({
   activities: SalesActivityRecord[];
   followups: SalesFollowupRecord[];
   emailProviderConfigured: boolean;
+  gmailConnected: boolean;
+  gmailAddress: string | null;
+  defaultEmailProvider: "gmail" | "resend";
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -495,6 +530,9 @@ export function ProspectResearchClient({
                 draft={draft}
                 scope={scope}
                 emailProviderConfigured={emailProviderConfigured}
+                gmailConnected={gmailConnected}
+                gmailAddress={gmailAddress}
+                defaultEmailProvider={defaultEmailProvider}
                 primaryEmail={primaryEmail}
               />
             ))}

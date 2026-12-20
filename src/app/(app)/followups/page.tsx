@@ -4,6 +4,7 @@ import { FollowupsClient } from "@/components/followups/FollowupsClient";
 import { Card } from "@/components/ui/Card";
 import { PageSkeleton } from "@/components/ui/Skeletons";
 import { getAppContext } from "@/lib/data/context";
+import { getSafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { SalesActivityRecord, SalesFollowupRecord } from "@/types/database";
 
@@ -29,7 +30,7 @@ async function FollowupsContent() {
   const campaignId = context.activeCampaign.id;
   const supabase = await createServerSupabaseClient();
 
-  const [prospectsRes, followupsRes, repliesRes] = await Promise.all([
+  const [prospectsRes, followupsRes, repliesRes, gmailStatus] = await Promise.all([
     supabase
       .from("sales_prospects")
       .select("id, business_name")
@@ -51,6 +52,7 @@ async function FollowupsContent() {
       .eq("activity_type", "response_received")
       .order("occurred_at", { ascending: false })
       .limit(50),
+    getSafeGmailConnectionStatus(businessId),
   ]);
 
   const prospects = (prospectsRes.data ?? []) as Array<{ id: string; business_name: string }>;
@@ -77,6 +79,8 @@ async function FollowupsContent() {
         channel: a.channel,
         occurred_at: a.occurred_at,
       }))}
+      gmailConnected={gmailStatus.connected}
+      gmailAddress={gmailStatus.gmailAddress}
     />
   );
 }

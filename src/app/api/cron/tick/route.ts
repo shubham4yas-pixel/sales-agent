@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSalesAgentCronSecret } from "@/lib/config/env";
 import { advanceCampaignExecutionStep, extractPlanFromNotes } from "@/lib/agents/orchestrator";
+import { syncGmailRepliesForBusiness } from "@/lib/outreach/gmail/sync";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export const maxDuration = 60;
@@ -50,7 +51,30 @@ async function handleTick(request: NextRequest) {
     results.push({ campaignId: camp.id, status: step.status, workedCount: step.workedCount });
   }
 
-  return NextResponse.json({ ok: true, ticked: results.length, results }, { status: 200, headers: NO_STORE });
+  // Incrementally sync Gmail replies for connected businesses (best-effort)
+  const gmailSyncs: Array<{ businessId: string; repliesMatched: number }> = [];
+  const { data: connectedGmail } = await supabase
+    .from("sales_gmail_connections")
+    .select("business_id")
+    .eq("status", "connected")
+    .limit(5);
+  for (const conn of connectedGmail ?? []) {
+    try {
+      const synced = await syncGmailRepliesForBusiness({
+        businessId: conn.business_id,
+        adminSupabaseOverride: supabase,
+        supabaseOverride: supabase,
+      });
+      gmailSyncs.push({ businessId: conn.business_id, repliesMatched: synced.repliesMatched });
+    } catch {
+      // Ignore single-business sync error during cron tick
+    }
+  }
+
+  return NextResponse.json(
+    { ok: true, ticked: results.length, results, gmailSyncs },
+    { status: 200, headers: NO_STORE },
+  );
 }
 
 export async function GET(request: NextRequest) {

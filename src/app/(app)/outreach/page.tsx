@@ -6,8 +6,10 @@ import { PageSkeleton } from "@/components/ui/Skeletons";
 import { getSalesAgentRuntimeSummary } from "@/lib/config/env";
 import { getAppContext } from "@/lib/data/context";
 import { getLinkedInWorkflowReadiness } from "@/lib/outreach/linkedin";
+import { getSafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type {
+  SalesActivityRecord,
   SalesDecisionMakerRecord,
   SalesOutreachDraftRecord,
   SalesProspectRecord,
@@ -35,7 +37,7 @@ async function OutreachContent() {
   const campaignId = context.activeCampaign.id;
   const supabase = await createServerSupabaseClient();
 
-  const [draftsRes, prospectsRes, dmsRes] = await Promise.all([
+  const [draftsRes, prospectsRes, dmsRes, activitiesRes, gmailStatus] = await Promise.all([
     supabase
       .from("sales_outreach_drafts")
       .select("*")
@@ -53,7 +55,28 @@ async function OutreachContent() {
       .select("*")
       .eq("business_id", businessId)
       .eq("campaign_id", campaignId),
+    supabase
+      .from("sales_activities")
+      .select("draft_id, metadata")
+      .eq("business_id", businessId)
+      .eq("campaign_id", campaignId)
+      .eq("activity_type", "outreach_logged"),
+    getSafeGmailConnectionStatus(businessId),
   ]);
+
+  const sendMetaByDraft = new Map<
+    string,
+    { provider: string | null; messageId: string | null; threadId: string | null }
+  >();
+  for (const act of (activitiesRes.data ?? []) as Array<Pick<SalesActivityRecord, "draft_id" | "metadata">>) {
+    if (!act.draft_id || !act.metadata || typeof act.metadata !== "object" || Array.isArray(act.metadata)) continue;
+    const meta = act.metadata as Record<string, unknown>;
+    sendMetaByDraft.set(act.draft_id, {
+      provider: typeof meta.provider === "string" ? meta.provider : null,
+      messageId: typeof meta.provider_message_id === "string" ? meta.provider_message_id : null,
+      threadId: typeof meta.gmail_thread_id === "string" ? meta.gmail_thread_id : null,
+    });
+  }
 
   const prospects = new Map(
     ((prospectsRes.data ?? []) as SalesProspectRecord[]).map((p) => [p.id, p]),
@@ -90,6 +113,9 @@ async function OutreachContent() {
         contact_email_verified: Boolean(dm?.verification_status === "verified" && dm.public_business_email),
         contact_profile_url: dm?.public_profile_url ?? null,
         suppressed: Boolean(p?.notes?.includes("[SUPPRESSED:")),
+        sent_provider: sendMetaByDraft.get(d.id)?.provider ?? null,
+        sent_message_id: sendMetaByDraft.get(d.id)?.messageId ?? null,
+        gmail_thread_id: sendMetaByDraft.get(d.id)?.threadId ?? null,
       };
     })
     .sort((a, b) => (b.prospect_score ?? 0) - (a.prospect_score ?? 0));
@@ -104,6 +130,13 @@ async function OutreachContent() {
       campaignName={context.activeCampaign.name}
       rows={rows}
       emailProviderConfigured={runtime.emailProviderConfigured}
+      gmailConnected={gmailStatus.connected}
+      gmailAddress={gmailStatus.gmailAddress}
+      defaultEmailProvider={
+        gmailStatus.connected && (gmailStatus.isDefaultSender || !runtime.emailProviderConfigured)
+          ? "gmail"
+          : "resend"
+      }
       linkedinNote={li.reason}
       whatsappConfigured={runtime.whatsappConfigured}
     />

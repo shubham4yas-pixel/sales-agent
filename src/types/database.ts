@@ -642,6 +642,55 @@ export type SalesAgentLogRecord = {
   created_at: string;
 };
 
+export type SalesGmailConnectionStatus =
+  | "connected"
+  | "disconnected"
+  | "error"
+  | "revoked";
+
+export type SalesGmailConnectionRecord = {
+  id: string;
+  business_id: string;
+  gmail_address: string;
+  expected_gmail_address: string | null;
+  status: SalesGmailConnectionStatus;
+  is_default_sender: boolean;
+  scopes: string[];
+  encrypted_access_token: string | null;
+  encrypted_refresh_token: string | null;
+  token_expires_at: string | null;
+  last_history_id: string | null;
+  last_connected_at: string | null;
+  last_synced_at: string | null;
+  last_sync_error: string | null;
+  last_error: string | null;
+  connected_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SalesGmailThreadRecord = {
+  id: string;
+  business_id: string;
+  campaign_id: string;
+  prospect_id: string;
+  draft_id: string | null;
+  direction: "outbound" | "inbound";
+  gmail_message_id: string;
+  gmail_thread_id: string;
+  rfc_message_id: string | null;
+  idempotency_key: string | null;
+  sender_email: string;
+  recipient_email: string;
+  subject: string | null;
+  status: "sent" | "replied" | "bounced" | "unsubscribed";
+  sent_at: string;
+  replied_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -906,6 +955,33 @@ export type Database = {
         };
         Update: Partial<
           Omit<SalesAgentLogRecord, "id" | "business_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_gmail_connections: {
+        Row: SalesGmailConnectionRecord;
+        Insert: Partial<SalesGmailConnectionRecord> & {
+          business_id: string;
+          gmail_address: string;
+        };
+        Update: Partial<
+          Omit<SalesGmailConnectionRecord, "id" | "business_id" | "created_at">
+        >;
+        Relationships: [];
+      };
+      sales_gmail_threads: {
+        Row: SalesGmailThreadRecord;
+        Insert: Partial<SalesGmailThreadRecord> & {
+          business_id: string;
+          campaign_id: string;
+          prospect_id: string;
+          gmail_message_id: string;
+          gmail_thread_id: string;
+          sender_email: string;
+          recipient_email: string;
+        };
+        Update: Partial<
+          Omit<SalesGmailThreadRecord, "id" | "business_id" | "campaign_id" | "prospect_id" | "created_at">
         >;
         Relationships: [];
       };

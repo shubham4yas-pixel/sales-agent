@@ -43,6 +43,9 @@ export interface OutreachQueueRow {
   contact_email_verified: boolean;
   contact_profile_url: string | null;
   suppressed: boolean;
+  sent_provider?: string | null;
+  sent_message_id?: string | null;
+  gmail_thread_id?: string | null;
 }
 
 export function OutreachConsoleClient({
@@ -51,6 +54,9 @@ export function OutreachConsoleClient({
   campaignName,
   rows,
   emailProviderConfigured,
+  gmailConnected,
+  gmailAddress,
+  defaultEmailProvider,
   linkedinNote,
   whatsappConfigured,
 }: {
@@ -59,11 +65,15 @@ export function OutreachConsoleClient({
   campaignName: string;
   rows: OutreachQueueRow[];
   emailProviderConfigured: boolean;
+  gmailConnected: boolean;
+  gmailAddress: string | null;
+  defaultEmailProvider: "gmail" | "resend";
   linkedinNote: string;
   whatsappConfigured: boolean;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<"pending" | "approved" | "sent" | "rejected">("pending");
+  const [emailProvider, setEmailProvider] = useState<"gmail" | "resend">(defaultEmailProvider);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -117,6 +127,7 @@ export function OutreachConsoleClient({
             prospectId: row.prospect_id,
             draftId: row.id,
             mode,
+            emailProvider,
             recipientEmail: row.contact_email,
           }),
         });
@@ -133,6 +144,32 @@ export function OutreachConsoleClient({
     });
   }
 
+  function handleSyncGmailReplies() {
+    setError(null);
+    setFeedback(null);
+    startTransition(async () => {
+      try {
+        const res = await fetch("/api/integrations/gmail/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ businessId }),
+        });
+        const json = (await res.json()) as { ok: boolean; message?: string };
+        if (json.ok) {
+          setFeedback(json.message ?? "Gmail replies synced.");
+          router.refresh();
+        } else {
+          setError(json.message ?? "Reply sync failed.");
+        }
+      } catch {
+        setError("Network error syncing Gmail replies.");
+      }
+    });
+  }
+
+  const selectedProviderReady =
+    emailProvider === "gmail" ? gmailConnected : emailProviderConfigured;
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -142,19 +179,44 @@ export function OutreachConsoleClient({
       />
 
       <div className="grid gap-3 md:grid-cols-3">
-        <Card className="p-4 text-xs">
+        <Card className="space-y-2 p-4 text-xs">
           <div className="flex items-center justify-between gap-2 font-semibold text-[var(--sa-ink)]">
-            <span>Email (Resend API)</span>
+            <span>Email Sending Provider</span>
             <StatusBadge
-              label={emailProviderConfigured ? "Ready" : "Key Missing"}
-              tone={emailProviderConfigured ? "success" : "warning"}
+              label={gmailConnected || emailProviderConfigured ? "Ready" : "Configure"}
+              tone={gmailConnected || emailProviderConfigured ? "success" : "warning"}
             />
           </div>
-          <p className="mt-1.5 text-[var(--sa-muted)]">
-            {emailProviderConfigured
-              ? "Dispatches approved emails with idempotency keys, unsubscribe headers, and suppression checks."
-              : "Set SALES_AGENT_RESEND_API_KEY and SALES_AGENT_EMAIL_FROM in environment variables to enable live email sends."}
-          </p>
+          <label className="block text-[var(--sa-muted)]">
+            Send approved emails via
+            <select
+              value={emailProvider}
+              onChange={(e) => setEmailProvider(e.target.value as "gmail" | "resend")}
+              className="mt-1 w-full rounded-lg border border-[var(--sa-border)] bg-[var(--sa-canvas)] px-2.5 py-1.5 text-xs text-[var(--sa-ink)]"
+            >
+              <option value="gmail">
+                Gmail OAuth {gmailConnected ? `(${gmailAddress})` : "(connect in Settings)"}
+              </option>
+              <option value="resend">
+                Resend API {emailProviderConfigured ? "(configured)" : "(key missing)"}
+              </option>
+            </select>
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Link href="/settings" className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+              Manage Gmail / Resend →
+            </Link>
+            {gmailConnected ? (
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={handleSyncGmailReplies}
+                className="text-[11px] font-medium text-emerald-700 hover:underline disabled:opacity-50 dark:text-emerald-400"
+              >
+                Sync Gmail Replies
+              </button>
+            ) : null}
+          </div>
         </Card>
         <Card className="p-4 text-xs">
           <div className="flex items-center justify-between gap-2 font-semibold text-[var(--sa-ink)]">
@@ -305,6 +367,13 @@ export function OutreachConsoleClient({
                 Grounded evidence: “{row.verified_detail_referenced}”
               </p>
             ) : null}
+            {row.sent_provider || row.gmail_thread_id ? (
+              <p className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                Sent via {row.sent_provider ?? "manual"}
+                {row.gmail_thread_id ? ` · Gmail thread: ${row.gmail_thread_id}` : ""}
+                {row.sent_message_id ? ` · msg: ${row.sent_message_id}` : ""}
+              </p>
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-2">
               {tab === "pending" ? (
@@ -366,12 +435,18 @@ export function OutreachConsoleClient({
                   {row.channel === "email" && row.contact_email && !row.suppressed ? (
                     <button
                       type="button"
-                      disabled={isPending || !emailProviderConfigured}
+                      disabled={isPending || !selectedProviderReady}
                       onClick={() => handleDispatch(row, "send_email")}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                     >
                       <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{emailProviderConfigured ? "Send via Resend" : "Configure Resend to Send"}</span>
+                      <span>
+                        {selectedProviderReady
+                          ? `Send via ${emailProvider === "gmail" ? "Gmail" : "Resend"}`
+                          : emailProvider === "gmail"
+                            ? "Connect Gmail in Settings"
+                            : "Configure Resend to Send"}
+                      </span>
                     </button>
                   ) : null}
                   <button

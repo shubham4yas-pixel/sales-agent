@@ -3,6 +3,7 @@ import type { Database } from "@/types/database";
 
 export interface ExecutionSchemaCapabilities {
   migration003Applied: boolean;
+  migration004Applied: boolean;
   checkedAt: string;
 }
 
@@ -16,14 +17,15 @@ function isMissingRelationError(error: { code?: string; message?: string } | nul
 }
 
 /**
- * Checks whether docs/migrations/003_autonomous_execution_platform.sql has been applied
- * on the independent SalesAgent Supabase project. Result is cached briefly so the
- * platform seamlessly operates on migration 001+002 today and unlocks normalized
- * execution tables immediately after migration 003 is applied.
+ * Checks whether docs/migrations/003_autonomous_execution_platform.sql and
+ * docs/migrations/004_gmail_integration.sql have been applied on the independent
+ * SalesAgent Supabase project.
+ * Note: `sales_gmail_connections` is service_role-only, so callers checking
+ * migration004Applied for that table should pass the admin client when needed.
  */
 export async function detectExecutionSchemaCapabilities(
   supabase: SupabaseClient<Database>,
-  options?: { bypassCache?: boolean },
+  options?: { bypassCache?: boolean; adminSupabase?: SupabaseClient<Database> | null },
 ): Promise<ExecutionSchemaCapabilities> {
   const now = Date.now();
   if (!options?.bypassCache && cached && now < cached.expiresAt) {
@@ -31,13 +33,17 @@ export async function detectExecutionSchemaCapabilities(
   }
 
   try {
-    const [plansRes, messagesRes, suppressionRes] = await Promise.all([
-      supabase.from("sales_campaign_plans").select("id").limit(1),
-      supabase.from("sales_outreach_messages").select("id").limit(1),
-      supabase.from("sales_suppression_list").select("id").limit(1),
-    ]);
+    const connClient = options?.adminSupabase ?? supabase;
+    const [plansRes, messagesRes, suppressionRes, gmailThreadsRes, gmailConnRes] =
+      await Promise.all([
+        supabase.from("sales_campaign_plans").select("id").limit(1),
+        supabase.from("sales_outreach_messages").select("id").limit(1),
+        supabase.from("sales_suppression_list").select("id").limit(1),
+        supabase.from("sales_gmail_threads").select("id").limit(1),
+        connClient.from("sales_gmail_connections").select("id").limit(1),
+      ]);
 
-    const applied =
+    const migration003Applied =
       !isMissingRelationError(plansRes.error) &&
       !isMissingRelationError(messagesRes.error) &&
       !isMissingRelationError(suppressionRes.error) &&
@@ -45,8 +51,17 @@ export async function detectExecutionSchemaCapabilities(
       !messagesRes.error &&
       !suppressionRes.error;
 
+    const gmailConnMissing = isMissingRelationError(gmailConnRes.error);
+    const gmailThreadsOk = !isMissingRelationError(gmailThreadsRes.error) && !gmailThreadsRes.error;
+    // When called with a user-scoped client, `sales_gmail_connections` returns 42501 (permission denied),
+    // which proves the table EXISTS (service_role only).
+    const gmailConnExists =
+      !gmailConnMissing &&
+      (!gmailConnRes.error || gmailConnRes.error.code === "42501");
+
     const value: ExecutionSchemaCapabilities = {
-      migration003Applied: applied,
+      migration003Applied,
+      migration004Applied: gmailThreadsOk && gmailConnExists,
       checkedAt: new Date(now).toISOString(),
     };
     cached = { value, expiresAt: now + CACHE_TTL_MS };
@@ -54,6 +69,7 @@ export async function detectExecutionSchemaCapabilities(
   } catch {
     const value: ExecutionSchemaCapabilities = {
       migration003Applied: false,
+      migration004Applied: false,
       checkedAt: new Date(now).toISOString(),
     };
     cached = { value, expiresAt: now + 10_000 };

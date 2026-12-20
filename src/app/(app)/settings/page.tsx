@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { KeyRound, Scale, ShieldCheck } from "lucide-react";
+import { GmailConnectionCard } from "@/components/settings/GmailConnectionCard";
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PageSkeleton } from "@/components/ui/Skeletons";
@@ -9,13 +10,14 @@ import { getSalesAgentRuntimeSummary } from "@/lib/config/env";
 import { DEFAULT_EXECUTION_SCORING_WEIGHTS } from "@/lib/config/rubric";
 import { getAppContext } from "@/lib/data/context";
 import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities";
+import { getSafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
   title: "Settings",
 };
 
-async function SettingsContent() {
+async function SettingsContent({ callbackCode }: { callbackCode: string | null }) {
   const context = await getAppContext();
   if (!context.access.ok || context.schemaError) {
     return null;
@@ -23,7 +25,26 @@ async function SettingsContent() {
 
   const runtime = getSalesAgentRuntimeSummary();
   const supabase = await createServerSupabaseClient();
-  const caps = await detectExecutionSchemaCapabilities(supabase, { bypassCache: true });
+  const [caps, gmailStatus] = await Promise.all([
+    detectExecutionSchemaCapabilities(supabase, { bypassCache: true }),
+    context.activeBusiness
+      ? getSafeGmailConnectionStatus(context.activeBusiness.id)
+      : Promise.resolve({
+          schemaReady: false,
+          oauthConfigured: runtime.gmailOAuthConfigured,
+          encryptionConfigured: runtime.gmailEncryptionConfigured,
+          allowedEmail: runtime.gmailAllowedEmail,
+          connected: false,
+          status: "not_connected" as const,
+          gmailAddress: null,
+          isDefaultSender: false,
+          scopes: [],
+          lastConnectedAt: null,
+          lastSyncedAt: null,
+          lastSyncError: null,
+          lastError: null,
+        }),
+  ]);
 
   const statusRows: Array<{ label: string; badge: string; tone: "success" | "warning" | "info" | "danger" }> = [
     {
@@ -69,6 +90,20 @@ async function SettingsContent() {
       tone: runtime.browserProviderConfigured ? "success" : "info",
     },
     {
+      label: "Migration 004 (Gmail OAuth & Threads)",
+      badge: gmailStatus.schemaReady ? "Applied" : "SQL Pending (run 004)",
+      tone: gmailStatus.schemaReady ? "success" : "warning",
+    },
+    {
+      label: "Gmail OAuth 2.0 Sender",
+      badge: gmailStatus.connected
+        ? `Connected (${gmailStatus.gmailAddress})`
+        : runtime.gmailOAuthConfigured && runtime.gmailEncryptionConfigured
+          ? "Ready to connect"
+          : "Needs OAuth + encryption env",
+      tone: gmailStatus.connected ? "success" : "warning",
+    },
+    {
       label: "Email Sending Provider (Resend)",
       badge: runtime.emailProviderConfigured ? "Configured (approval gated)" : "Needs RESEND_API_KEY + FROM",
       tone: runtime.emailProviderConfigured ? "success" : "warning",
@@ -111,6 +146,14 @@ async function SettingsContent() {
         title="Settings & Provider Readiness"
         description="Server-only integration readiness, schema status, and transparent 100-point qualification weights. Secret values are never exposed."
         badge={<StatusBadge label="Standalone Execution Platform" tone="info" />}
+      />
+
+      <GmailConnectionCard
+        businessId={context.activeBusiness?.id ?? null}
+        businessName={context.activeBusiness?.name ?? null}
+        initialStatus={gmailStatus}
+        resendConfigured={runtime.emailProviderConfigured}
+        callbackCode={callbackCode}
       />
 
       <div className="grid gap-5 lg:grid-cols-2">
@@ -192,10 +235,15 @@ async function SettingsContent() {
   );
 }
 
-export default function SettingsPage() {
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ gmail?: string }>;
+}) {
+  const sp = await searchParams;
   return (
     <Suspense fallback={<PageSkeleton cards={2} rows={5} />}>
-      <SettingsContent />
+      <SettingsContent callbackCode={typeof sp.gmail === "string" ? sp.gmail : null} />
     </Suspense>
   );
 }
