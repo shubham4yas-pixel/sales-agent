@@ -27,6 +27,9 @@ const {
   sanitizeHeaderValue,
 } = await import("@/lib/outreach/gmail/client");
 const { matchInboundMessageToThread } = await import("@/lib/outreach/gmail/sync");
+const { GMAIL_SELF_TEST_SUBJECT, sendGmailSelfTestEmail } = await import(
+  "@/lib/outreach/gmail/test-email"
+);
 const { dispatchApprovedDraft } = await import("@/lib/outreach/executor");
 const { resetExecutionSchemaCache } = await import("@/lib/db/schema-capabilities");
 
@@ -539,4 +542,156 @@ test("Migration 004 isolates OAuth tokens to service_role and protects threads w
   assert.ok(sql.includes("USING (public.is_sales_admin())"));
   assert.ok(sql.includes("UNIQUE (business_id, idempotency_key)"));
   assert.equal(sql.toLowerCase().includes("drop table"), false);
+});
+
+test("Gmail self-test requires confirmation, sends labelled email, and touches zero prospect/campaign/draft/outreach tables", async () => {
+  resetExecutionSchemaCache();
+  assert.equal(GMAIL_SELF_TEST_SUBJECT, "SalesAgent Gmail Integration Test");
+
+  const touchedTables = [];
+  const insertedLogs = [];
+  const mockAdmin = {
+    from: (table) => {
+      touchedTables.push(table);
+      const chain = {
+        select: () => chain,
+        limit: () => Promise.resolve({ data: [], error: null }),
+        insert: (row) => {
+          if (table === "sales_agent_logs") insertedLogs.push(row);
+          return Promise.resolve({ error: null });
+        },
+      };
+      return chain;
+    },
+  };
+
+  let sendCalled = false;
+
+  // 1. Must reject without explicit confirmation
+  const unconfirmed = await sendGmailSelfTestEmail({
+    businessId: "biz-1",
+    businessName: "ClientWeb",
+    adminUserId: "admin-1",
+    adminEmail: "owner@example.com",
+    recipientEmail: "owner@example.com",
+    confirmed: false,
+    adminSupabaseOverride: mockAdmin,
+    gmailSenderFn: async () => {
+      sendCalled = true;
+      return { ok: true, provider: "gmail", messageId: "m", threadId: "t", rfcMessageId: null };
+    },
+  });
+  assert.equal(unconfirmed.ok, false);
+  assert.equal(unconfirmed.errorCode, "confirmation_required");
+  assert.equal(sendCalled, false);
+
+  // 2. Must reject invalid recipient email
+  const badRecipient = await sendGmailSelfTestEmail({
+    businessId: "biz-1",
+    adminUserId: "admin-1",
+    adminEmail: "owner@example.com",
+    recipientEmail: "not-an-email",
+    confirmed: true,
+    adminSupabaseOverride: mockAdmin,
+    gmailSenderFn: async () => {
+      sendCalled = true;
+      return { ok: true, provider: "gmail", messageId: "m", threadId: "t", rfcMessageId: null };
+    },
+  });
+  assert.equal(badRecipient.ok, false);
+  assert.equal(badRecipient.errorCode, "invalid_recipient");
+  assert.equal(sendCalled, false);
+
+  // 3. Confirmed valid self-test sends exact subject and writes ONLY neutral agent log (null campaign_id & prospect_id)
+  let sentPayload = null;
+  const ok = await sendGmailSelfTestEmail({
+    businessId: "biz-1",
+    businessName: "ClientWeb",
+    adminUserId: "admin-1",
+    adminEmail: "owner@example.com",
+    recipientEmail: "Owner@Example.com",
+    confirmed: true,
+    adminSupabaseOverride: mockAdmin,
+    tokenGetterFn: async () => ({
+      ok: true,
+      accessToken: "fake-acc",
+      gmailAddress: "info.clientweb@gmail.com",
+      lastHistoryId: "100",
+      connection: {
+        id: "gc-1",
+        business_id: "biz-1",
+        gmail_address: "info.clientweb@gmail.com",
+        last_history_id: "100",
+      },
+    }),
+    gmailSenderFn: async (args) => {
+      sentPayload = args;
+      return {
+        ok: true,
+        provider: "gmail",
+        messageId: "gm_test_1",
+        threadId: "thr_test_1",
+        rfcMessageId: "<test-1@mail.gmail.com>",
+      };
+    },
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.subject, "SalesAgent Gmail Integration Test");
+  assert.equal(ok.recipient, "owner@example.com");
+  assert.equal(ok.sender, "info.clientweb@gmail.com");
+  assert.equal(ok.gmailMessageId, "gm_test_1");
+  assert.equal(ok.gmailThreadId, "thr_test_1");
+  assert.equal(ok.auditRecorded, "agent_logs");
+  assert.equal(sentPayload.subject, "SalesAgent Gmail Integration Test");
+  assert.ok(sentPayload.text.includes("automated self-test email"));
+  assert.ok(sentPayload.text.includes("did not read, modify, or create any prospect"));
+
+  // Ensure ZERO writes/reads to prospect, campaign, draft, outreach, activity, or thread tables
+  const forbiddenMutated = [
+    "sales_prospects",
+    "sales_campaigns",
+    "sales_outreach_drafts",
+    "sales_activities",
+    "sales_followups",
+    "sales_outreach_events",
+  ];
+  for (const tbl of forbiddenMutated) {
+    assert.equal(touchedTables.includes(tbl), false, `Self-test must not touch ${tbl}`);
+  }
+  assert.equal(insertedLogs.length, 1);
+  assert.equal(insertedLogs[0].campaign_id, null);
+  assert.equal(insertedLogs[0].prospect_id, null);
+  assert.equal(insertedLogs[0].agent_type, "gmail_self_test");
+  assert.equal(JSON.stringify(insertedLogs[0]).includes("fake-acc"), false, "Never log access token");
+
+  // 4. Handles send error cleanly
+  const failed = await sendGmailSelfTestEmail({
+    businessId: "biz-1",
+    adminUserId: "admin-1",
+    adminEmail: "owner@example.com",
+    recipientEmail: "owner@example.com",
+    confirmed: true,
+    adminSupabaseOverride: mockAdmin,
+    tokenGetterFn: async () => ({
+      ok: true,
+      accessToken: "fake-acc",
+      gmailAddress: "info.clientweb@gmail.com",
+      lastHistoryId: "100",
+      connection: {
+        id: "gc-1",
+        business_id: "biz-1",
+        gmail_address: "info.clientweb@gmail.com",
+        last_history_id: "100",
+      },
+    }),
+    gmailSenderFn: async () => ({
+      ok: false,
+      provider: "gmail",
+      errorCode: "rate_limited",
+      message: "Gmail API rate limit reached.",
+      retryable: true,
+    }),
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.errorCode, "send_failed");
 });

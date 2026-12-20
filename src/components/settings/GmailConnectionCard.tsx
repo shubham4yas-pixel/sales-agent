@@ -2,10 +2,22 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Mail, RefreshCw, ShieldAlert, Unlink } from "lucide-react";
+import { CheckCircle2, Mail, RefreshCw, Send, ShieldAlert, Unlink } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import type { SafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
+
+interface SelfTestResult {
+  ok: boolean;
+  subject: string;
+  recipient: string;
+  sender: string | null;
+  gmailMessageId: string | null;
+  gmailThreadId: string | null;
+  testedAt: string;
+  auditRecorded?: "agent_logs" | "server_log";
+  message: string;
+}
 
 const CALLBACK_MESSAGES: Record<string, { text: string; isError: boolean }> = {
   connected: { text: "Gmail connected successfully via Google OAuth 2.0.", isError: false },
@@ -46,12 +58,14 @@ const CALLBACK_MESSAGES: Record<string, { text: string; isError: boolean }> = {
 export function GmailConnectionCard({
   businessId,
   businessName,
+  adminEmail,
   initialStatus,
   resendConfigured,
   callbackCode,
 }: {
   businessId: string | null;
   businessName: string | null;
+  adminEmail?: string | null;
   initialStatus: SafeGmailConnectionStatus;
   resendConfigured: boolean;
   callbackCode?: string | null;
@@ -61,6 +75,9 @@ export function GmailConnectionCard({
   const banner = callbackCode ? CALLBACK_MESSAGES[callbackCode] ?? null : null;
   const [feedback, setFeedback] = useState<string | null>(banner && !banner.isError ? banner.text : null);
   const [error, setError] = useState<string | null>(banner && banner.isError ? banner.text : null);
+  const [testRecipient, setTestRecipient] = useState(adminEmail ?? "");
+  const [testConfirmed, setTestConfirmed] = useState(false);
+  const [testResult, setTestResult] = useState<SelfTestResult | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const canConnect =
@@ -140,6 +157,37 @@ export function GmailConnectionCard({
         router.refresh();
       } else {
         setError(json.message ?? "Unable to update default sender.");
+      }
+    });
+  }
+
+  function handleSendSelfTest() {
+    if (!businessId || !testConfirmed || !testRecipient.trim()) return;
+    setError(null);
+    setFeedback(null);
+    setTestResult(null);
+    startTransition(async () => {
+      try {
+        const res = await fetch("/api/integrations/gmail/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            businessId,
+            recipientEmail: testRecipient.trim(),
+            confirmed: true,
+          }),
+        });
+        const json = (await res.json()) as SelfTestResult & { error?: string };
+        if (res.ok && json.ok) {
+          setTestResult(json);
+          setFeedback(json.message);
+          setTestConfirmed(false);
+        } else {
+          setTestResult(json.subject ? json : null);
+          setError(json.message || json.error || "Gmail self-test failed.");
+        }
+      } catch {
+        setError("Network error while sending Gmail self-test email.");
       }
     });
   }
@@ -304,6 +352,78 @@ export function GmailConnectionCard({
           </>
         ) : null}
       </div>
+
+      {status.connected ? (
+        <div className="space-y-3 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/40 p-4 text-xs">
+          <div>
+            <h3 className="font-semibold text-[var(--sa-ink)]">Gmail Self-Test</h3>
+            <p className="mt-0.5 text-[var(--sa-muted)]">
+              Send a clearly labelled test email with subject{" "}
+              <code className="font-mono">SalesAgent Gmail Integration Test</code> to your own inbox.
+              Does not read or modify any prospect, campaign, outreach draft, or outreach event.
+            </p>
+          </div>
+          <label className="block text-[var(--sa-muted)]">
+            Recipient email address
+            <input
+              type="email"
+              value={testRecipient}
+              onChange={(e) => {
+                setTestRecipient(e.target.value);
+                setTestConfirmed(false);
+              }}
+              placeholder="you@example.com"
+              className="mt-1 w-full rounded-lg border border-[var(--sa-border)] bg-[var(--sa-canvas)] px-3 py-2 text-xs text-[var(--sa-ink)] sm:max-w-sm"
+            />
+          </label>
+          <label className="flex items-start gap-2 text-[var(--sa-ink-secondary)]">
+            <input
+              type="checkbox"
+              checked={testConfirmed}
+              onChange={(e) => setTestConfirmed(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5"
+            />
+            <span>
+              I confirm sending one test email from{" "}
+              <strong className="font-mono">{status.gmailAddress}</strong> to{" "}
+              <strong className="font-mono">{testRecipient.trim() || "the entered address"}</strong>.
+            </span>
+          </label>
+          <button
+            type="button"
+            disabled={isPending || !testConfirmed || !testRecipient.trim()}
+            onClick={handleSendSelfTest}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Send Test Email</span>
+          </button>
+          {testResult ? (
+            <div
+              className={`rounded-lg border px-3 py-2 font-mono text-[11px] ${
+                testResult.ok
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+              }`}
+            >
+              <div>Status: {testResult.ok ? "SENT" : "FAILED"}</div>
+              <div>Subject: {testResult.subject}</div>
+              <div>
+                From: {testResult.sender ?? "n/a"} → To: {testResult.recipient}
+              </div>
+              {testResult.gmailMessageId ? (
+                <div>
+                  Gmail msg: {testResult.gmailMessageId} · thread: {testResult.gmailThreadId}
+                </div>
+              ) : null}
+              <div>
+                At: {new Date(testResult.testedAt).toLocaleString()} · Recorded in:{" "}
+                {testResult.auditRecorded === "agent_logs" ? "sales_agent_logs" : "server log"} (no prospect event)
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {status.lastError || status.lastSyncError ? (
         <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">

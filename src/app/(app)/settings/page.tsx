@@ -151,6 +151,7 @@ async function SettingsContent({ callbackCode }: { callbackCode: string | null }
       <GmailConnectionCard
         businessId={context.activeBusiness?.id ?? null}
         businessName={context.activeBusiness?.name ?? null}
+        adminEmail={context.adminUser?.email ?? null}
         initialStatus={gmailStatus}
         resendConfigured={runtime.emailProviderConfigured}
         callbackCode={callbackCode}
