@@ -49,6 +49,8 @@ export function ProspectsReviewClient({
   scopeAllCampaigns,
   initialFilter,
   initialSearch,
+  initialIndustry = "",
+  availableIndustries = [],
   initialItems,
   initialCounts,
 }: {
@@ -57,6 +59,8 @@ export function ProspectsReviewClient({
   scopeAllCampaigns: boolean;
   initialFilter: ProspectQueueFilter;
   initialSearch: string;
+  initialIndustry?: string;
+  availableIndustries?: string[];
   initialItems: ProspectQueueItem[];
   initialCounts: ProspectReviewCounts;
 }) {
@@ -74,16 +78,21 @@ export function ProspectsReviewClient({
     filter?: ProspectQueueFilter;
     q?: string;
     scope?: "campaign" | "business";
+    industry?: string;
   }) {
     const params = new URLSearchParams();
     const targetFilter = next.filter ?? initialFilter;
     const targetQuery = next.q !== undefined ? next.q : searchInput;
+    const targetIndustry = next.industry !== undefined ? next.industry : initialIndustry;
     const targetScope =
       next.scope ?? (scopeAllCampaigns ? "business" : "campaign");
 
     params.set("filter", targetFilter);
     if (targetQuery.trim()) {
       params.set("q", targetQuery.trim());
+    }
+    if (targetIndustry.trim()) {
+      params.set("industry", targetIndustry.trim());
     }
     if (targetScope === "business") {
       params.set("scope", "business");
@@ -303,6 +312,22 @@ export function ProspectsReviewClient({
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
+                {availableIndustries.length > 0 ? (
+                  <select
+                    aria-label="Filter prospects by industry"
+                    value={initialIndustry}
+                    onChange={(e) => navigateWithParams({ industry: e.target.value })}
+                    className="rounded-lg border border-[var(--sa-border)] bg-[var(--sa-surface)] px-2.5 py-1.5 text-xs text-[var(--sa-ink)] focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="">All industries</option>
+                    {availableIndustries.map((ind) => (
+                      <option key={ind} value={ind}>
+                        {ind}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+
                 {activeCampaign ? (
                   <button
                     type="button"
@@ -417,6 +442,9 @@ export function ProspectsReviewClient({
                               tone={reviewBadgeTone(item.review_status)}
                             />
                             <StatusBadge label={`Source: ${item.source}`} tone="neutral" />
+                            {item.industry ? (
+                              <StatusBadge label={item.industry} tone="info" />
+                            ) : null}
                             {item.whatsapp_detected ? (
                               <StatusBadge label="WhatsApp Signal" tone="success" />
                             ) : null}

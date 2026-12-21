@@ -80,7 +80,8 @@ test("Campaign Planner parses natural-language prompt and contextual follow-up i
   });
   assert.equal(plan.spec.desiredProspectCount, 50);
   assert.equal(plan.spec.targetGeography, "India");
-  assert.ok(plan.spec.targetIndustries.includes("Skincare"));
+  assert.ok(plan.spec.targetIndustries.includes("E-commerce & D2C"));
+  assert.ok(plan.spec.searchQueries.some((q) => /skincare/i.test(q)));
   assert.ok(plan.spec.preferredChannels.includes("email"));
   assert.ok(plan.spec.preferredChannels.includes("linkedin"));
   assert.equal(plan.steps.length, 8);

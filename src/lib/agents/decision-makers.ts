@@ -11,12 +11,21 @@ const TARGET_ROLE_PATTERNS: Array<[RegExp, string]> = [
   [/\bfounder\s*(?:&|and)\s*ceo\b/i, "Founder & CEO"],
   [/\bco[- ]?founder\b/i, "Co-founder"],
   [/\bfounder\b/i, "Founder"],
+  [/\bmanaging\s+director\b|\bmd\b/i, "Managing Director"],
+  [/\bmanaging\s+partner\b/i, "Managing Partner"],
+  [/\bmedical\s+director\b/i, "Medical Director"],
   [/\bchief executive officer\b|\bceo\b/i, "CEO"],
+  [/\bgeneral\s+manager\b/i, "General Manager"],
+  [/\bhead of operations\b|\bvp operations\b|\bcoo\b/i, "Head of Operations"],
+  [/\bhead of sales\b|\bvp sales\b|\bsales director\b/i, "Head of Sales"],
+  [/\bhead of admissions\b|\badmissions director\b/i, "Head of Admissions"],
+  [/\bdean\b|\bprincipal\b/i, "Director / Principal"],
+  [/\bhead of customer\b|\bhead of cx\b|\bcustomer experience\b|\bguest experience\b/i, "Head of Customer Experience"],
   [/\bhead of marketing\b|\bcmo\b|\bchief marketing officer\b/i, "Head of Marketing"],
   [/\bhead of e[- ]?commerce\b|\bvp e[- ]?commerce\b/i, "Head of E-commerce"],
+  [/\bpartner\b/i, "Partner"],
   [/\bcrm manager\b|\bhead of crm\b/i, "CRM Manager"],
   [/\bretention marketing\b|\bhead of retention\b/i, "Retention Marketing Manager"],
-  [/\bcustomer experience\b|\bhead of cx\b|\bhead of customer\b/i, "Customer Experience Head"],
 ];
 
 const GENERIC_EMAIL_PREFIXES = new Set([
@@ -203,7 +212,7 @@ function parsePersonFromLinkedInTitle(
     verificationStatus: "verified",
     confidence: "medium",
     evidenceQuote: snippet.slice(0, 220) || title.slice(0, 180),
-    isPrimary: /founder|ceo/i.test(matchedRole),
+    isPrimary: /founder|ceo|managing\s+director|managing\s+partner|medical\s+director|general\s+manager/i.test(matchedRole),
     notes: "Discovered via permitted public search result; verify current role before outreach.",
   };
 }
@@ -249,15 +258,16 @@ export async function findPublicDecisionMakers(input: {
       verificationStatus: matchingPersonalEmail ? "verified" : "unavailable",
       confidence: "medium",
       evidenceQuote: mention.quote,
-      isPrimary: /founder|ceo/i.test(mention.role),
+      isPrimary: /founder|ceo|managing\s+director|managing\s+partner|medical\s+director/i.test(mention.role),
       notes: "Extracted from official company webpage text.",
     });
   }
 
-  // 2. Permitted search API lookup for public founder / marketing leader profiles
+  // 2. Permitted search API lookup for public leadership / decision-maker profiles
   if (input.enableSearchLookup !== false) {
-    const roleHint = input.targetRoles?.[0] ?? "Founder";
-    const query = `"${input.companyName}" (${roleHint} OR "Co-founder" OR "Head of Marketing" OR "CEO") site:linkedin.com/in`;
+    const roles = (input.targetRoles?.length ? input.targetRoles : ["Founder", "Managing Director", "CEO", "Head of Operations"]).slice(0, 4);
+    const roleExpr = roles.map((r) => (r.includes(" ") ? `"${r}"` : r)).join(" OR ");
+    const query = `"${input.companyName}" (${roleExpr}) site:linkedin.com/in`;
     const search = await runPermittedPublicSearch(query, fetchImpl);
     if (search.used) {
       for (const hit of search.hits) {

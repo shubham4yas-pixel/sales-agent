@@ -21,6 +21,7 @@ import {
   type DiscoveryFailureEntry,
   type DiscoveryJobCursorState,
   type DiscoveryJobSummary,
+  type DiscoveryQueryPlan,
   type ExtractedWebsiteInfo,
 } from "./types";
 
@@ -183,6 +184,7 @@ export async function createDiscoveryJob(input: {
   candidates?: DiscoveryCandidate[];
   customQuery?: string | null;
   searchQueries?: string[];
+  queryPlans?: DiscoveryQueryPlan[];
   maxResults?: number;
   enableAiEnrichment?: boolean;
 }): Promise<
@@ -275,11 +277,14 @@ export async function createDiscoveryJob(input: {
     };
   }
 
-  const maxResults = Math.max(1, Math.min(input.maxResults ?? 30, 50));
+  const maxResults = Math.max(1, Math.min(input.maxResults ?? 30, 80));
   const normalizedQueries = (input.searchQueries ?? [])
     .map((q) => q.trim())
     .filter((q) => q.length > 0)
-    .slice(0, 5);
+    .slice(0, 6);
+  const normalizedPlans = (input.queryPlans ?? [])
+    .filter((p) => p.query.trim().length > 0 && p.industry.trim().length > 0)
+    .slice(0, 6);
 
   const { data: inserted, error: insertError } = await input.supabase
     .from("sales_discovery_jobs")
@@ -291,6 +296,7 @@ export async function createDiscoveryJob(input: {
       query_params: {
         customQuery: input.customQuery?.trim() || null,
         searchQueries: normalizedQueries,
+        queryPlans: normalizedPlans,
         maxResults,
         enableAiEnrichment: input.enableAiEnrichment !== false,
       } as unknown as JsonValue,
@@ -609,6 +615,26 @@ export async function advanceDiscoveryJobStep(input: {
       const searchQueries = Array.isArray(queryParams.searchQueries)
         ? queryParams.searchQueries.filter((q): q is string => typeof q === "string" && q.trim().length > 0)
         : undefined;
+      const queryPlans = Array.isArray(queryParams.queryPlans)
+        ? (queryParams.queryPlans as DiscoveryQueryPlan[]).filter(
+            (p) => p && typeof p.query === "string" && typeof p.industry === "string",
+          )
+        : undefined;
+
+      // Load existing domains across ALL campaigns of this business to prevent cross-campaign repeats!
+      const { data: existingDomainsRows } = await input.supabase
+        .from("sales_prospects")
+        .select("normalized_domain")
+        .eq("business_id", business.id)
+        .not("normalized_domain", "is", null)
+        .limit(500);
+      const excludeDomains = Array.from(
+        new Set(
+          (existingDomainsRows ?? [])
+            .map((r) => r.normalized_domain?.trim().toLowerCase())
+            .filter((d): d is string => Boolean(d)),
+        ),
+      );
 
       const providerErrors: string[] = [];
       let searchResult: Awaited<ReturnType<typeof configuredProviders[number]["search"]>> | null = null;
@@ -629,6 +655,8 @@ export async function advanceDiscoveryJobStep(input: {
             maxResults,
             customQuery,
             searchQueries,
+            queryPlans,
+            excludeDomains,
           });
           providerUsed = providerImpl.kind;
           if (searchResult.candidates.length > 0 || configuredProviders.length === 1) {
@@ -831,6 +859,13 @@ export async function advanceDiscoveryJobStep(input: {
             country: prospect.country,
           },
         );
+
+        // Live web search campaigns skip exact cross-campaign duplicates to keep prospects diverse & fresh.
+        // Manual / CSV / URL batch imports still insert and flag duplicates for explicit human review.
+        if (duplicateCheck.matchedProspectId && isLiveSearchProvider(candidate.sourceType)) {
+          stepDuplicates++;
+          continue;
+        }
 
         const { data: insertedProspect, error: insertProspectError } =
           await input.supabase

@@ -1,5 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizeExecutionScoringWeights } from "@/lib/config/rubric";
+import {
+  DEFAULT_MULTI_INDUSTRY_PORTFOLIO,
+  getIndustryPlaybook,
+  INDUSTRY_PLAYBOOKS,
+} from "@/lib/industries/taxonomy";
 import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities";
 import { getFirstConfiguredSearchProvider } from "@/lib/discovery/providers/index";
 import { createDiscoveryJob, advanceDiscoveryJobStep } from "@/lib/discovery/jobs";
@@ -206,7 +211,8 @@ export async function createCampaignFromNaturalLanguagePrompt(input: {
       provider: provider.kind,
       customQuery: planned.spec.searchQueries[0] ?? null,
       searchQueries: planned.spec.searchQueries,
-      maxResults: Math.min(planned.spec.desiredProspectCount, 50),
+      queryPlans: planned.spec.queryPlans,
+      maxResults: Math.min(planned.spec.desiredProspectCount, 80),
       enableAiEnrichment: true,
     });
     if (jobRes.ok) {
@@ -271,6 +277,9 @@ export async function persistCompanyResearchDossier(input: {
         whatsapp_status: dossier.whatsappStatus,
         whatsapp_signals: dossier.whatsappSignals,
         pricing_info: dossier.pricingInfo,
+        business_model: dossier.businessModel,
+        target_customers: dossier.targetCustomers,
+        products_and_services: dossier.productsAndServices,
         company_linkedin_url: dossier.companyLinkedInUrl,
         failed_attempts: dossier.failedAttempts,
         researched_at: dossier.researchedAt,
@@ -476,18 +485,29 @@ export async function advanceCampaignExecutionStep(input: {
     };
   }
 
+  const defaultMultiIndustries = DEFAULT_MULTI_INDUSTRY_PORTFOLIO.map(
+    (id) => INDUSTRY_PLAYBOOKS[id].canonicalLabel,
+  );
+  const campaignIndustries = (campaign.target_industry ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const fallbackIndustries =
+    campaignIndustries.length > 0 ? campaignIndustries : defaultMultiIndustries;
+
   const plan: EmbeddedCampaignPlanState = extractPlanFromNotes(campaign.notes) ?? {
     prompt: campaign.objective || campaign.name,
     spec: {
       campaignName: campaign.name,
       objective: campaign.objective || campaign.name,
       targetGeography: campaign.target_country ?? "India",
-      targetIndustries: (campaign.target_industry ?? "D2C E-commerce").split(",").map((s) => s.trim()).filter(Boolean),
+      targetLocation: campaign.target_location,
+      targetIndustries: fallbackIndustries,
       companySizeOrMaturity: campaign.target_business_type,
-      targetRoles: ["Founder", "Co-founder", "CEO", "Head of Marketing", "Head of E-commerce"],
-      productOrService: business.products_services || "AI-powered WhatsApp automation",
-      problemsToIdentify: ["Repetitive product/order enquiries on WhatsApp & email"],
-      desiredProspectCount: 50,
+      targetRoles: getIndustryPlaybook(fallbackIndustries[0]).defaultRoles,
+      productOrService: business.products_services || "ClientWeb AI-powered customer communication automation",
+      problemsToIdentify: getIndustryPlaybook(fallbackIndustries[0]).potentialChallenges,
+      desiredProspectCount: 40,
       preferredChannels: ["email", "linkedin"],
       searchQueries: campaign.search_keywords ?? [],
       exclusions: [],
@@ -507,12 +527,13 @@ export async function advanceCampaignExecutionStep(input: {
       campaignName: campaign.name,
       objective: campaign.objective || campaign.name,
       targetGeography: campaign.target_country ?? "India",
-      targetIndustries: ["D2C E-commerce"],
+      targetLocation: campaign.target_location,
+      targetIndustries: fallbackIndustries,
       companySizeOrMaturity: null,
-      targetRoles: ["Founder", "Co-founder"],
+      targetRoles: getIndustryPlaybook(fallbackIndustries[0]).defaultRoles,
       productOrService: business.products_services,
       problemsToIdentify: [],
-      desiredProspectCount: 50,
+      desiredProspectCount: 40,
       preferredChannels: ["email", "linkedin"],
       searchQueries: [],
       exclusions: [],
@@ -653,7 +674,8 @@ export async function advanceCampaignExecutionStep(input: {
       provider: provider.kind,
       customQuery: plan.spec.searchQueries[0] ?? null,
       searchQueries: plan.spec.searchQueries,
-      maxResults: Math.min(plan.spec.desiredProspectCount, 50),
+      queryPlans: plan.spec.queryPlans,
+      maxResults: Math.min(plan.spec.desiredProspectCount, 80),
       enableAiEnrichment: true,
     });
     if (!jobRes.ok) {
@@ -864,14 +886,38 @@ export async function advanceCampaignExecutionStep(input: {
           }
         : null;
 
+      const rawMeta = isSafeRecord(research?.raw_sources_metadata) ? research.raw_sources_metadata : {};
+      const strArr = (v: unknown) =>
+        Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+      const prospectPlaybook = getIndustryPlaybook(p.industry ?? campaign.target_industry);
+
       const out = await generatePersonalizedOutreach({
         prospectName: p.business_name,
         websiteUrl: p.website_url,
-        industry: p.industry,
+        industry: p.industry ?? campaign.target_industry,
         senderBusiness: business as SalesBusinessRecord,
         verifiedFacts: facts,
         recommendedOpportunity:
-          score?.recommended_use_case ?? "AI WhatsApp support with customer memory",
+          score?.recommended_use_case ??
+          `${prospectPlaybook.canonicalLabel}: ${prospectPlaybook.salesAngle}`,
+        companyContext: {
+          businessSummary: research?.business_fit_summary ?? p.description,
+          productsAndServices:
+            typeof rawMeta.products_and_services === "string"
+              ? rawMeta.products_and_services
+              : p.products_services,
+          targetCustomers:
+            typeof rawMeta.target_customers === "string"
+              ? rawMeta.target_customers
+              : p.target_customers,
+          businessModel:
+            typeof rawMeta.business_model === "string" ? rawMeta.business_model : null,
+          pricingInfo: typeof rawMeta.pricing_info === "string" ? rawMeta.pricing_info : null,
+          supportChannels: strArr(rawMeta.support_channels),
+          communicationChallenges: strArr(research?.communication_challenges),
+          automationOpportunities: strArr(research?.automation_opportunities),
+          sourceUrls: strArr(research?.source_urls),
+        },
         primaryContact,
         channels: plan.spec.preferredChannels,
         rewriteInstruction: plan.spec.additionalInstructions,
@@ -980,18 +1026,28 @@ export async function applyFollowUpInstructionToCampaign(input: {
   });
 
   const nowIso = new Date().toISOString();
+  const fallbackMulti = DEFAULT_MULTI_INDUSTRY_PORTFOLIO.map(
+    (id) => INDUSTRY_PLAYBOOKS[id].canonicalLabel,
+  );
+  const campInds = (campaign.target_industry ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const resolvedInds = campInds.length > 0 ? campInds : fallbackMulti;
+
   const basePlan: EmbeddedCampaignPlanState = currentPlan ?? {
     prompt: campaign.objective || campaign.name,
     spec: {
       campaignName: campaign.name,
       objective: campaign.objective || campaign.name,
       targetGeography: campaign.target_country ?? "India",
-      targetIndustries: (campaign.target_industry ?? "D2C E-commerce").split(",").map((s) => s.trim()).filter(Boolean),
+      targetLocation: campaign.target_location,
+      targetIndustries: resolvedInds,
       companySizeOrMaturity: campaign.target_business_type,
-      targetRoles: ["Founder", "Co-founder", "Head of Marketing"],
-      productOrService: business?.products_services || "AI-powered WhatsApp automation",
-      problemsToIdentify: [],
-      desiredProspectCount: 50,
+      targetRoles: getIndustryPlaybook(resolvedInds[0]).defaultRoles,
+      productOrService: business?.products_services || "ClientWeb AI-powered customer communication automation",
+      problemsToIdentify: getIndustryPlaybook(resolvedInds[0]).potentialChallenges,
+      desiredProspectCount: 40,
       preferredChannels: ["email", "linkedin"],
       searchQueries: campaign.search_keywords ?? [],
       exclusions: [],
@@ -1011,12 +1067,13 @@ export async function applyFollowUpInstructionToCampaign(input: {
       campaignName: campaign.name,
       objective: campaign.objective || campaign.name,
       targetGeography: campaign.target_country ?? "India",
-      targetIndustries: ["D2C E-commerce"],
+      targetLocation: campaign.target_location,
+      targetIndustries: resolvedInds,
       companySizeOrMaturity: null,
-      targetRoles: ["Founder", "Co-founder"],
-      productOrService: business?.products_services || "AI-powered WhatsApp automation",
+      targetRoles: getIndustryPlaybook(resolvedInds[0]).defaultRoles,
+      productOrService: business?.products_services || "ClientWeb AI-powered customer communication automation",
       problemsToIdentify: [],
-      desiredProspectCount: 50,
+      desiredProspectCount: 40,
       preferredChannels: ["email", "linkedin"],
       searchQueries: campaign.search_keywords ?? [],
       exclusions: [],
@@ -1095,7 +1152,8 @@ export async function applyFollowUpInstructionToCampaign(input: {
           provider: provider.kind,
           customQuery: basePlan.spec.searchQueries[0] ?? null,
           searchQueries: basePlan.spec.searchQueries,
-          maxResults: Math.min(basePlan.spec.desiredProspectCount, 50),
+          queryPlans: basePlan.spec.queryPlans,
+          maxResults: Math.min(basePlan.spec.desiredProspectCount, 80),
           enableAiEnrichment: true,
         });
         if (jobRes.ok) {
@@ -1151,16 +1209,26 @@ export async function applyFollowUpInstructionToCampaign(input: {
           ? Array.from(new Set([...basePlan.spec.targetIndustries, ...intent.newIndustries]))
           : basePlan.spec.targetIndustries;
       basePlan.spec.targetIndustries = targetIndustries;
-      const focusTerm =
+      const focusIndustries =
         intent.newIndustries && intent.newIndustries.length > 0
-          ? intent.newIndustries.join(" ")
-          : targetIndustries.slice(0, 2).join(" ");
-      const count = Math.max(5, Math.min(intent.requestedCount ?? 15, 40));
-      const newQueries = [
-        `${basePlan.spec.targetGeography} ${focusTerm} brands official website contact`,
-        `${basePlan.spec.targetGeography} ${focusTerm} online store WhatsApp support`,
-      ];
-      basePlan.spec.searchQueries = Array.from(new Set([...newQueries, ...basePlan.spec.searchQueries])).slice(0, 5);
+          ? intent.newIndustries
+          : targetIndustries.slice(0, 2);
+      const count = Math.max(5, Math.min(intent.requestedCount ?? 15, 60));
+      const geoQuery = basePlan.spec.targetLocation
+        ? `${basePlan.spec.targetLocation} ${basePlan.spec.targetGeography}`
+        : basePlan.spec.targetGeography;
+      const newQueryPlans = focusIndustries.flatMap((ind) => {
+        const pb = getIndustryPlaybook(ind);
+        return pb.defaultSearchQueries(geoQuery).map((query) => ({
+          query,
+          industry: pb.canonicalLabel,
+          maxResults: Math.min(20, Math.max(5, Math.ceil(count / Math.max(1, focusIndustries.length)))),
+        }));
+      }).slice(0, 6);
+      const newQueries = newQueryPlans.map((qp) => qp.query);
+      const focusTerm = focusIndustries.join(", ");
+      basePlan.spec.searchQueries = Array.from(new Set([...newQueries, ...basePlan.spec.searchQueries])).slice(0, 6);
+      basePlan.spec.queryPlans = newQueryPlans;
       const jobRes = await createDiscoveryJob({
         supabase,
         adminUserId: input.actorUserId,
@@ -1169,6 +1237,7 @@ export async function applyFollowUpInstructionToCampaign(input: {
         provider: provider.kind,
         customQuery: newQueries[0],
         searchQueries: newQueries,
+        queryPlans: newQueryPlans,
         maxResults: count,
         enableAiEnrichment: true,
       });
@@ -1315,14 +1384,37 @@ export async function applyFollowUpInstructionToCampaign(input: {
             }
           : null;
 
+        const rawMeta = isSafeRecord(research.raw_sources_metadata) ? research.raw_sources_metadata : {};
+        const strArr = (v: unknown) =>
+          Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+        const pb = getIndustryPlaybook(prospect.industry ?? campaign.target_industry);
+
         const out = await generatePersonalizedOutreach({
           prospectName: prospect.business_name,
           websiteUrl: prospect.website_url,
-          industry: prospect.industry,
+          industry: prospect.industry ?? campaign.target_industry,
           senderBusiness: business as SalesBusinessRecord,
           verifiedFacts: facts,
           recommendedOpportunity:
-            score?.recommended_use_case ?? "AI WhatsApp support with customer memory",
+            score?.recommended_use_case ?? `${pb.canonicalLabel}: ${pb.salesAngle}`,
+          companyContext: {
+            businessSummary: research.business_fit_summary ?? prospect.description,
+            productsAndServices:
+              typeof rawMeta.products_and_services === "string"
+                ? rawMeta.products_and_services
+                : prospect.products_services,
+            targetCustomers:
+              typeof rawMeta.target_customers === "string"
+                ? rawMeta.target_customers
+                : prospect.target_customers,
+            businessModel:
+              typeof rawMeta.business_model === "string" ? rawMeta.business_model : null,
+            pricingInfo: typeof rawMeta.pricing_info === "string" ? rawMeta.pricing_info : null,
+            supportChannels: strArr(rawMeta.support_channels),
+            communicationChallenges: strArr(research.communication_challenges),
+            automationOpportunities: strArr(research.automation_opportunities),
+            sourceUrls: strArr(research.source_urls),
+          },
           primaryContact,
           channels: basePlan.spec.preferredChannels,
           rewriteInstruction: intent.rewriteInstruction,

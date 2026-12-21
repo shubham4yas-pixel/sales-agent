@@ -17,15 +17,38 @@ const MAX_BYTES_PER_PAGE = 512 * 1024;
 const MAX_REDIRECTS = 3;
 
 const COMMON_SUBPATHS: Array<{ path: string; pageType: BrowserPageResult["pageType"] }> = [
-  { path: "/pages/contact", pageType: "contact" },
-  { path: "/pages/contact-us", pageType: "contact" },
   { path: "/contact-us", pageType: "contact" },
   { path: "/contact", pageType: "contact" },
-  { path: "/pages/faq", pageType: "faq" },
-  { path: "/pages/faqs", pageType: "faq" },
-  { path: "/faq", pageType: "faq" },
-  { path: "/pages/about-us", pageType: "about" },
   { path: "/about-us", pageType: "about" },
+  { path: "/about", pageType: "about" },
+  { path: "/services", pageType: "products" },
+  { path: "/team", pageType: "team" },
+  { path: "/leadership", pageType: "team" },
+  { path: "/faq", pageType: "faq" },
+  // Healthcare
+  { path: "/appointments", pageType: "contact" },
+  { path: "/book-appointment", pageType: "contact" },
+  { path: "/departments", pageType: "products" },
+  { path: "/doctors", pageType: "team" },
+  // Real estate
+  { path: "/projects", pageType: "products" },
+  { path: "/properties", pageType: "products" },
+  // Education
+  { path: "/admissions", pageType: "contact" },
+  { path: "/courses", pageType: "products" },
+  { path: "/programs", pageType: "products" },
+  // Hospitality
+  { path: "/rooms", pageType: "products" },
+  { path: "/booking", pageType: "contact" },
+  { path: "/reservations", pageType: "contact" },
+  // Professional / fitness
+  { path: "/practice-areas", pageType: "products" },
+  { path: "/memberships", pageType: "products" },
+  // E-commerce / D2C
+  { path: "/pages/contact", pageType: "contact" },
+  { path: "/pages/contact-us", pageType: "contact" },
+  { path: "/pages/faq", pageType: "faq" },
+  { path: "/pages/about-us", pageType: "about" },
   { path: "/pages/shipping-policy", pageType: "policy" },
   { path: "/pages/return-policy", pageType: "policy" },
 ];
@@ -69,12 +92,12 @@ const WHATSAPP_SUPPORT_PATTERNS: Array<[RegExp, string]> = [
 
 function classifyPageType(urlStr: string): BrowserPageResult["pageType"] {
   const lower = urlStr.toLowerCase();
-  if (/contact|support|help|care/.test(lower)) return "contact";
+  if (/contact|support|help|care|appointment|admission|reservation|booking|enquir/.test(lower)) return "contact";
   if (/faq|question/.test(lower)) return "faq";
-  if (/about|story|mission|brand/.test(lower)) return "about";
-  if (/team|founder|leadership/.test(lower)) return "team";
+  if (/about|story|mission|brand|who-we-are/.test(lower)) return "about";
+  if (/team|founder|leadership|doctor|faculty|partner/.test(lower)) return "team";
   if (/shipping|return|refund|policy|terms|privacy/.test(lower)) return "policy";
-  if (/product|collection|shop/.test(lower)) return "products";
+  if (/product|collection|shop|service|department|project|propert|course|program|room|suite|practice-area|membership|package/.test(lower)) return "products";
   return "other";
 }
 
@@ -103,11 +126,16 @@ function detectWhatsAppSignals(html: string, text: string): string[] {
 
 function detectSupportChannels(html: string, text: string, emails: string[], phones: string[]): string[] {
   const channels = new Set<string>();
-  if (emails.length > 0 || /mailto:/i.test(html)) channels.add("Email support");
-  if (phones.length > 0 || /tel:|toll[- ]?free|1800[-\s]?\d{3}/i.test(html + " " + text)) channels.add("Phone support");
-  if (/contact\s+form|send\s+us\s+a\s+message|submit\s+a\s+request/i.test(text)) channels.add("Web contact form");
+  if (emails.length > 0 || /mailto:/i.test(html)) channels.add("Email enquiry/support");
+  if (phones.length > 0 || /tel:|toll[- ]?free|1800[-\s]?\d{3}/i.test(html + " " + text)) channels.add("Phone enquiry desk");
+  if (/contact\s+form|send\s+us\s+a\s+message|submit\s+a\s+request|request\s+a?\s*call\s*back|enquire\s+now|get\s+in\s+touch/i.test(text)) channels.add("Web enquiry / callback form");
   if (/live\s+chat|chat\s+with\s+us|freshchat|intercom|zendesk|gorgias|tawk\.to/i.test(html + " " + text)) channels.add("Live chat widget");
-  if (/wa\.me\/|api\.whatsapp\.com|whatsapp\s+(?:helpline|support|chat|us|\+?\d)/i.test(html + " " + text)) channels.add("WhatsApp support/link");
+  if (/wa\.me\/|api\.whatsapp\.com|whatsapp\s+(?:helpline|support|chat|us|\+?\d)/i.test(html + " " + text)) channels.add("WhatsApp enquiry link");
+  if (/book\s+(?:an?\s+)?appointment|schedule\s+(?:a\s+)?(?:visit|consultation|call|demo)/i.test(text)) channels.add("Appointment / consultation booking");
+  if (/site\s+visit|schedule\s+(?:a\s+)?site\s+visit|download\s+brochure/i.test(text)) channels.add("Site visit / brochure intake");
+  if (/admission|counsell?ing|demo\s+class|apply\s+now/i.test(text)) channels.add("Admissions / counselling enquiries");
+  if (/reservation|check\s+availability|book\s+now|banquet|event\s+enquiry/i.test(text)) channels.add("Booking / reservation enquiries");
+  if (/free\s+trial|membership\s+enquir|book\s+(?:a\s+)?(?:class|service|test\s+drive)/i.test(text)) channels.add("Trial / service booking intake");
   if (/track\s+(?:your\s+)?order|order\s+tracking/i.test(text)) channels.add("Order tracking portal");
   if (/return|refund|exchange/i.test(text)) channels.add("Returns/refunds workflow");
   return Array.from(channels);
@@ -134,12 +162,14 @@ function extractPricingHints(text: string): string[] {
 function extractGrowthSignals(text: string): string[] {
   const signals: string[] = [];
   const patterns: Array<[RegExp, string]> = [
-    [/\b\d+\s*(?:\+|lakh|million|crore)\s*(?:happy\s+)?customers?\b/i, "Public customer milestone mentioned"],
+    [/\b\d+\s*(?:\+|lakh|million|crore)\s*(?:happy\s+)?(?:customers?|patients?|students?|clients?|families|guests?|members?)\b/i, "Public customer/patient/student milestone mentioned"],
+    [/\b\d+\s*\+?\s*(?:branches|clinics|hospitals|cent(?:re|er)s|campuses|properties|projects|hotels|resorts|studios|offices|cities|locations)\b/i, "Multi-location footprint mentioned"],
     [/\b(?:available\s+at|sold\s+(?:on|at)|find\s+us\s+at)\b[^.]{0,80}\b(?:nykaa|amazon|flipkart|myntra|blinkit|zepto|swiggy|stores)\b/i, "Omnichannel / marketplace distribution mentioned"],
-    [/\b(?:exclusive|flagship)\s+stores?\b|\bfind\s+a\s+store\b|\bstore\s+locator\b/i, "Offline retail / store footprint mentioned"],
+    [/\b(?:exclusive|flagship)\s+stores?\b|\bfind\s+a\s+store\b|\bstore\s+locator\b|\bour\s+locations\b|\bbranches\b/i, "Physical locations / branch network mentioned"],
     [/\b(?:we['’]?re\s+hiring|open\s+positions|careers)\b/i, "Hiring / careers page link present"],
     [/\b(?:download\s+(?:the|our)\s+app|google\s+play|app\s+store)\b/i, "Mobile app distribution mentioned"],
-    [/\b(?:featured\s+in|as\s+seen\s+in)\b/i, "Press / media mentions section"],
+    [/\b(?:nabh|nabl|jci|rera|aicte|ugc|naac|iso\s+9001)\b/i, "Industry accreditation / registration mentioned"],
+    [/\b(?:featured\s+in|as\s+seen\s+in|award[- ]winning)\b/i, "Press / media / award mentions section"],
   ];
   for (const [pattern, label] of patterns) {
     const m = text.match(pattern);
@@ -155,30 +185,50 @@ function extractLeadershipMentionsFromText(
   const mentions: Array<{ name: string; role: string; quote: string; sourceUrl: string }> = [];
   const seen = new Set<string>();
   const roleRegex =
-    /(?:[Ff]ounded\s+by\s+|[Cc]o-?[Ff]ounded\s+by\s+|[Ff]ounder(?:s|\s*&\s*[Cc][Ee][Oo])?[:\s\-–—]+|[Cc][Ee][Oo][:\s\-–—]+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})/g;
+    /(?:[Ff]ounded\s+by\s+|[Cc]o-?[Ff]ounded\s+by\s+|(?:[Ff]ounder(?:s|\s*&\s*[Cc][Ee][Oo])?|[Mm]anaging\s+[Dd]irector|[Mm]edical\s+[Dd]irector|[Mm]anaging\s+[Pp]artner|[Gg]eneral\s+[Mm]anager|[Hh]ead\s+of\s+[Oo]perations|[Hh]ead\s+of\s+[Ss]ales|[Hh]ead\s+of\s+[Aa]dmissions|[Dd]ean|[Pp]rincipal|[Cc][Ee][Oo])[:\s\-–—]+)(?:Dr\.?\s+)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})/g;
 
   let match: RegExpExecArray | null = roleRegex.exec(text);
   while (match !== null) {
-    const candidateName = match[1].trim();
+    const rawPrefix = match[0];
+    const hasDr = /\bDr\.?\s+/.test(rawPrefix);
+    const candidateName = (hasDr ? `Dr. ${match[1].trim()}` : match[1].trim());
     const lowerName = candidateName.toLowerCase();
     // Filter common false-positive capitalized phrases
     if (
       candidateName.length >= 5 &&
       candidateName.length <= 45 &&
-      !/^(Our |The |India|About|Read |More |Click |Shop |Join |Free |Best |Learn )/i.test(candidateName) &&
+      !/^(?:Dr\.\s+)?(Our |The |India|About|Read |More |Click |Shop |Join |Free |Best |Learn |Contact|Services|Departments)/i.test(candidateName) &&
       !seen.has(lowerName)
     ) {
       seen.add(lowerName);
       const start = Math.max(0, match.index - 20);
       const end = Math.min(text.length, match.index + match[0].length + 50);
       const quote = text.slice(start, end).replace(/\s+/g, " ").trim();
-      const role = /co-?found/i.test(match[0])
+      const role = /co-?found/i.test(rawPrefix)
         ? "Co-founder"
-        : /ceo/i.test(match[0])
-          ? "Founder & CEO"
-          : "Founder";
+        : /medical\s+director/i.test(rawPrefix)
+          ? "Medical Director"
+          : /managing\s+director/i.test(rawPrefix)
+            ? "Managing Director"
+            : /managing\s+partner/i.test(rawPrefix)
+              ? "Managing Partner"
+              : /general\s+manager/i.test(rawPrefix)
+                ? "General Manager"
+                : /head\s+of\s+operations/i.test(rawPrefix)
+                  ? "Head of Operations"
+                  : /head\s+of\s+sales/i.test(rawPrefix)
+                    ? "Head of Sales"
+                    : /head\s+of\s+admissions/i.test(rawPrefix)
+                      ? "Head of Admissions"
+                      : /dean/i.test(rawPrefix)
+                        ? "Dean"
+                        : /principal/i.test(rawPrefix)
+                          ? "Principal"
+                          : /ceo/i.test(rawPrefix)
+                            ? "Founder & CEO"
+                            : "Founder";
       mentions.push({ name: candidateName, role, quote, sourceUrl });
-      if (mentions.length >= 4) break;
+      if (mentions.length >= 6) break;
     }
     match = roleRegex.exec(text);
   }
@@ -223,17 +273,20 @@ function discoverInternalLinks(html: string, baseUrl: string, allowedHost: strin
 
       let priority = 0;
       let pageType: BrowserPageResult["pageType"] = "other";
-      if (/contact|support|help/.test(pathLower)) {
+      if (/contact|support|help|appointment|admission|reservation|booking|enquir/.test(pathLower)) {
         priority = 100;
         pageType = "contact";
       } else if (/faq/.test(pathLower)) {
         priority = 90;
         pageType = "faq";
-      } else if (/about|our-story|story/.test(pathLower)) {
+      } else if (/service|department|project|propert|course|program|room|practice-area|membership/.test(pathLower)) {
+        priority = 88;
+        pageType = "products";
+      } else if (/about|our-story|story|who-we-are/.test(pathLower)) {
         priority = 85;
         pageType = "about";
-      } else if (/team|founder|leadership/.test(pathLower)) {
-        priority = 80;
+      } else if (/team|founder|leadership|doctor|faculty|partner/.test(pathLower)) {
+        priority = 82;
         pageType = "team";
       } else if (/return|refund|shipping/.test(pathLower)) {
         priority = 70;

@@ -36,11 +36,19 @@ export interface EvidenceItem {
   retrievedAt: string;
 }
 
+export interface CampaignQueryPlan {
+  query: string;
+  industry: string;
+  maxResults: number;
+}
+
 export interface CampaignSpec {
   campaignName: string;
   objective: string;
   targetGeography: string;
+  targetLocation?: string | null;
   targetIndustries: string[];
+  queryPlans?: CampaignQueryPlan[];
   companySizeOrMaturity: string | null;
   targetRoles: string[];
   productOrService: string;

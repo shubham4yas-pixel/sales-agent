@@ -70,7 +70,8 @@ test("Planner captures Shopify/local/exclusion prompts and new follow-up intents
       "i want to do outreach to many local businesses who are currently operating through shopify or their own website and need my services. do not look for very highly established companies as of now.",
     apiKeyOverride: null,
   });
-  assert.ok(planned.spec.targetIndustries.some((i) => /shopify/i.test(i)));
+  assert.ok(planned.spec.targetIndustries.includes("E-commerce & D2C"));
+  assert.ok(planned.spec.searchQueries.some((q) => /shopify/i.test(q)));
   assert.ok(planned.spec.exclusions.length >= 1);
   assert.ok(planned.spec.companySizeOrMaturity);
   assert.ok(planned.spec.searchQueries.length >= 2);
@@ -81,7 +82,7 @@ test("Planner captures Shopify/local/exclusion prompts and new follow-up intents
   });
   assert.equal(discoverMore.actionType, "discover_more");
   assert.equal(discoverMore.requestedCount, 20);
-  assert.ok(discoverMore.newIndustries?.includes("Skincare"));
+  assert.ok(discoverMore.newIndustries?.includes("E-commerce & D2C"));
 
   const excludeContacted = await interpretFollowUpInstruction({
     instruction: "Exclude companies already contacted.",

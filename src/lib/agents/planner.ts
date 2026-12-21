@@ -3,10 +3,18 @@ import {
   DEFAULT_EXECUTION_SCORING_WEIGHTS,
   normalizeExecutionScoringWeights,
 } from "@/lib/config/rubric";
+import {
+  detectIndustryIdsFromText,
+  extractGeographyAndLocation,
+  getIndustryPlaybook,
+  INDUSTRY_PLAYBOOKS,
+  parseMultiIndustryTargets,
+} from "@/lib/industries/taxonomy";
 import type { SalesBusinessRecord, SalesOutreachChannel } from "@/types/database";
 import {
   compactText,
   isSafeRecord,
+  type CampaignQueryPlan,
   type CampaignSpec,
   type ExecutionPlanStep,
   type FollowUpInstructionIntent,
@@ -21,17 +29,46 @@ const ALLOWED_CHANNELS = new Set<SalesOutreachChannel>([
   "other",
 ]);
 
-function defaultRoles(): string[] {
-  return [
-    "Founder",
-    "Co-founder",
-    "CEO",
-    "Head of Marketing",
-    "Head of E-commerce",
-    "CRM Manager",
-    "Retention Marketing Manager",
-    "Customer Experience Head",
-  ];
+function defaultRolesForIndustries(industries: string[]): string[] {
+  const roles = new Set<string>();
+  for (const ind of industries) {
+    const pb = getIndustryPlaybook(ind);
+    for (const r of pb.defaultRoles.slice(0, 5)) roles.add(r);
+  }
+  if (roles.size === 0) {
+    return [
+      "Founder",
+      "Co-founder",
+      "CEO",
+      "Managing Director",
+      "Head of Operations",
+      "Head of Sales",
+      "Head of Customer Experience",
+    ];
+  }
+  return Array.from(roles).slice(0, 10);
+}
+
+function buildQueryPlansForTargets(
+  targets: ReturnType<typeof parseMultiIndustryTargets>,
+  geo: string,
+  location: string | null,
+): CampaignQueryPlan[] {
+  const geoQuery = location ? `${location} ${geo}` : geo;
+  const plans: CampaignQueryPlan[] = [];
+  for (const target of targets) {
+    const pb = INDUSTRY_PLAYBOOKS[target.industryId];
+    const queries = pb.defaultSearchQueries(geoQuery, target.subSectorHint);
+    const perQuery = Math.max(5, Math.ceil(target.count / Math.max(1, queries.length)));
+    for (const query of queries) {
+      plans.push({
+        query: compactText(query, 180),
+        industry: pb.canonicalLabel,
+        maxResults: Math.min(20, perQuery),
+      });
+    }
+  }
+  return plans.slice(0, 6);
 }
 
 function buildDeterministicSpec(
@@ -39,47 +76,16 @@ function buildDeterministicSpec(
   business?: Pick<SalesBusinessRecord, "name" | "products_services" | "supported_countries" | "target_industries"> | null,
 ): CampaignSpec {
   const cleanPrompt = compactText(prompt, 2000);
-  const countMatch = cleanPrompt.match(/\b(\d{1,3})\s+(?:[a-z0-9&,\-\s]{0,45}\s+)?(?:brands?|companies|businesses|prospects|leads|startups)\b/i);
-  const desiredProspectCount = countMatch
-    ? Math.max(5, Math.min(100, Number.parseInt(countMatch[1], 10)))
-    : 30;
-
-  const industries: string[] = [];
-  const industryPatterns: Array<[RegExp, string]> = [
-    [/skincare/i, "Skincare"],
-    [/beauty|cosmetics/i, "Beauty"],
-    [/fashion|apparel|clothing|sportswear/i, "Fashion & Apparel"],
-    [/personal\s*care|grooming|haircare/i, "Personal Care"],
-    [/food|beverage|coffee|snack/i, "Food & Beverages"],
-    [/nutrition|wellness|supplement/i, "Nutrition & Wellness"],
-    [/lifestyle|home\s*decor|jewellery|luggage/i, "Lifestyle"],
-    [/d2c|direct[- ]to[- ]consumer/i, "D2C E-commerce"],
-    [/shopify/i, "Shopify Online Stores"],
-    [/retail|local\s+business(?:es)?|local\s+stores?/i, "Local Retail & Online Businesses"],
-    [/education|coaching/i, "Education & Coaching"],
-    [/saas|software/i, "SaaS"],
-  ];
-  for (const [pattern, label] of industryPatterns) {
-    if (pattern.test(cleanPrompt) && !industries.includes(label)) {
-      industries.push(label);
-    }
-  }
-  if (industries.length === 0 && business?.target_industries?.length) {
-    industries.push(...business.target_industries.slice(0, 4));
-  }
-  if (industries.length === 0) {
-    industries.push("D2C E-commerce");
-  }
-
-  const geography = /\bindia(?:n)?\b/i.test(cleanPrompt)
-    ? "India"
-    : /\busa|united states\b/i.test(cleanPrompt)
-      ? "USA"
-      : /\buk|united kingdom\b/i.test(cleanPrompt)
-        ? "UK"
-        : /\beurope\b/i.test(cleanPrompt)
-          ? "Europe"
-          : business?.supported_countries?.[0] ?? "India";
+  const targets = parseMultiIndustryTargets(cleanPrompt);
+  const industries = targets.map((t) => t.industry);
+  const totalRequested = Math.max(
+    5,
+    Math.min(80, targets.reduce((sum, t) => sum + t.count, 0)),
+  );
+  const geoInfo = extractGeographyAndLocation(
+    cleanPrompt,
+    business?.supported_countries?.[0] ?? "India",
+  );
 
   const channels: SalesOutreachChannel[] = [];
   if (/email/i.test(cleanPrompt)) channels.push("email");
@@ -93,11 +99,18 @@ function buildDeterministicSpec(
 
   const roleMatches: string[] = [];
   if (/founder/i.test(cleanPrompt)) roleMatches.push("Founder", "Co-founder");
+  if (/managing\s+director|\bmd\b/i.test(cleanPrompt)) roleMatches.push("Managing Director");
   if (/ceo/i.test(cleanPrompt)) roleMatches.push("CEO");
-  if (/marketing/i.test(cleanPrompt)) roleMatches.push("Head of Marketing", "Retention Marketing Manager");
+  if (/operations/i.test(cleanPrompt)) roleMatches.push("Head of Operations");
+  if (/head\s+of\s+sales|sales\s+head/i.test(cleanPrompt)) roleMatches.push("Head of Sales");
+  if (/marketing/i.test(cleanPrompt)) roleMatches.push("Head of Marketing");
   if (/e-?commerce/i.test(cleanPrompt)) roleMatches.push("Head of E-commerce");
-  if (/crm/i.test(cleanPrompt)) roleMatches.push("CRM Manager");
-  if (/customer\s+(?:experience|support)/i.test(cleanPrompt)) roleMatches.push("Customer Experience Head");
+  if (/customer\s+(?:experience|support)/i.test(cleanPrompt)) roleMatches.push("Head of Customer Experience");
+  if (/admission|dean|principal/i.test(cleanPrompt)) roleMatches.push("Head of Admissions", "Director");
+  if (/medical\s+director|doctor/i.test(cleanPrompt)) roleMatches.push("Medical Director");
+  if (/partner/i.test(cleanPrompt)) roleMatches.push("Managing Partner", "Partner");
+  if (/general\s+manager|\bgm\b/i.test(cleanPrompt)) roleMatches.push("General Manager");
+  if (/crm|retention/i.test(cleanPrompt)) roleMatches.push("CRM Manager");
 
   const minScoreMatch = cleanPrompt.match(/scor(?:e|ing)\s+(?:above|over|>=?)\s*(\d{1,3})/i);
   const minQualificationScore = minScoreMatch
@@ -106,29 +119,33 @@ function buildDeterministicSpec(
 
   const exclusions: string[] = [];
   if (/not\s+(?:look\s+for\s+)?(?:very\s+)?(?:highly\s+)?established|avoid\s+(?:large|big|enterprise)/i.test(cleanPrompt)) {
-    exclusions.push("Exclude very large or highly established enterprise brands");
+    exclusions.push("Exclude very large or highly established enterprise organisations");
   }
   if (/already\s+contacted/i.test(cleanPrompt)) {
     exclusions.push("Exclude companies already contacted");
   }
 
   const companySizeOrMaturity = /not\s+(?:look\s+for\s+)?(?:very\s+)?(?:highly\s+)?established|early[- ]stage|small|local\s+business/i.test(cleanPrompt)
-    ? "Small / growing / emerging local businesses"
+    ? "Small / growing / emerging businesses"
     : /enterprise/i.test(cleanPrompt)
       ? "Enterprise"
-      : /smb/i.test(cleanPrompt)
+      : /smb|mid[- ]market/i.test(cleanPrompt)
         ? "SMB / growing"
         : null;
 
-  const shortIndustry = industries.slice(0, 2).join(" & ");
-  const campaignName = compactText(`${geography} ${shortIndustry} Outreach`, 80);
+  const geoLabel = geoInfo.location ?? geoInfo.country;
+  const industryLabel =
+    industries.length <= 2
+      ? industries.join(" & ")
+      : `Multi-Industry (${industries.length} verticals)`;
+  const campaignName = compactText(`${geoLabel} ${industryLabel} Outreach`, 85);
 
-  const hasShopify = /shopify/i.test(cleanPrompt);
-  const searchQueries = [
-    `${geography} ${industries.slice(0, 2).join(" ")} ${hasShopify ? "myshopify OR shopify store" : "brands"} official website contact`,
-    `${geography} ${industries.slice(0, 2).join(" ")} online store WhatsApp customer support`,
-    `${geography} emerging ${industries[0] ?? "D2C"} businesses shop about us contact`,
-  ];
+  const queryPlans = buildQueryPlansForTargets(targets, geoInfo.country, geoInfo.location);
+  const problems = Array.from(
+    new Set(
+      targets.flatMap((t) => INDUSTRY_PLAYBOOKS[t.industryId].potentialChallenges.slice(0, 2)),
+    ),
+  ).slice(0, 6);
 
   const scoringWeights = { ...DEFAULT_EXECUTION_SCORING_WEIGHTS };
   if (/verified\s+(?:business\s+)?email/i.test(cleanPrompt)) {
@@ -140,21 +157,22 @@ function buildDeterministicSpec(
   return {
     campaignName,
     objective: compactText(cleanPrompt, 400),
-    targetGeography: geography,
+    targetGeography: geoInfo.country,
+    targetLocation: geoInfo.location,
     targetIndustries: industries,
+    queryPlans,
     companySizeOrMaturity,
-    targetRoles: roleMatches.length > 0 ? Array.from(new Set(roleMatches)) : defaultRoles(),
+    targetRoles:
+      roleMatches.length > 0
+        ? Array.from(new Set(roleMatches))
+        : defaultRolesForIndustries(industries),
     productOrService:
       business?.products_services ||
-      "AI-powered WhatsApp automation for customer conversations and support",
-    problemsToIdentify: [
-      "Manual handling of repetitive product, order, and return enquiries",
-      "Slow response times across website/WhatsApp/email customer support",
-      "Lack of customer-specific conversation context across repeat enquiries",
-    ],
-    desiredProspectCount,
+      "ClientWeb AI-powered customer communication automation over WhatsApp Business Cloud API with business-specific knowledge and customer memory",
+    problemsToIdentify: problems,
+    desiredProspectCount: totalRequested,
     preferredChannels: channels,
-    searchQueries,
+    searchQueries: queryPlans.map((q) => q.query),
     exclusions,
     minQualificationScore,
     additionalInstructions: /verified\s+(?:business\s+)?email/i.test(cleanPrompt)
@@ -259,6 +277,35 @@ function validateCampaignSpec(
       )
     : [];
 
+  const targetLocation =
+    typeof rawSpec.target_location === "string" && rawSpec.target_location.trim()
+      ? compactText(rawSpec.target_location, 100)
+      : fallback.targetLocation ?? null;
+
+  const targetIndustries = strArray(rawSpec.target_industries, fallback.targetIndustries, 10);
+  const searchQueries = strArray(rawSpec.search_queries, fallback.searchQueries, 6);
+
+  // Build balanced per-query industry tags so every discovered website retains its specific vertical
+  let queryPlans: CampaignQueryPlan[] | undefined = fallback.queryPlans;
+  if (Array.isArray(rawSpec.query_plans)) {
+    const validPlans = rawSpec.query_plans
+      .filter(isSafeRecord)
+      .map((qp) => {
+        const q = typeof qp.query === "string" ? compactText(qp.query, 180) : "";
+        const ind = typeof qp.industry === "string" ? compactText(qp.industry, 80) : "";
+        const maxR = Number(qp.max_results);
+        if (!q || !ind) return null;
+        return {
+          query: q,
+          industry: ind,
+          maxResults: Number.isFinite(maxR) && maxR >= 1 && maxR <= 20 ? Math.round(maxR) : 15,
+        };
+      })
+      .filter((x): x is CampaignQueryPlan => x !== null)
+      .slice(0, 6);
+    if (validPlans.length > 0) queryPlans = validPlans;
+  }
+
   const spec: CampaignSpec = {
     campaignName:
       typeof rawSpec.campaign_name === "string" && rawSpec.campaign_name.trim()
@@ -272,7 +319,9 @@ function validateCampaignSpec(
       typeof rawSpec.target_geography === "string" && rawSpec.target_geography.trim()
         ? compactText(rawSpec.target_geography, 100)
         : fallback.targetGeography,
-    targetIndustries: strArray(rawSpec.target_industries, fallback.targetIndustries, 8),
+    targetLocation,
+    targetIndustries,
+    queryPlans,
     companySizeOrMaturity:
       typeof rawSpec.company_size_or_maturity === "string" && rawSpec.company_size_or_maturity.trim()
         ? compactText(rawSpec.company_size_or_maturity, 100)
@@ -285,7 +334,7 @@ function validateCampaignSpec(
     problemsToIdentify: strArray(rawSpec.problems_to_identify, fallback.problemsToIdentify, 6),
     desiredProspectCount,
     preferredChannels: rawChannels.length > 0 ? Array.from(new Set(rawChannels)) : fallback.preferredChannels,
-    searchQueries: strArray(rawSpec.search_queries, fallback.searchQueries, 5),
+    searchQueries,
     exclusions: Array.isArray(rawSpec.exclusions)
       ? rawSpec.exclusions
           .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
@@ -340,15 +389,18 @@ export async function planCampaignFromPrompt(input: {
     apiKeyOverride: input.apiKeyOverride,
     fetchImpl: input.fetchImpl,
     systemPrompt:
-      "You are the Campaign Planner Agent for SalesAgent, a B2B sales execution platform. " +
-      "Convert the operator's natural-language sales instruction into a structured JSON execution plan. " +
-      "ALWAYS infer sensible defaults from the business profile when details are omitted (do NOT leave spec fields null when a reasonable default exists; keep missing_critical_details empty unless truly impossible to proceed). " +
+      "You are the Campaign Planner Agent for SalesAgent, a multi-industry B2B customer acquisition platform. " +
+      "Supported verticals include Healthcare (hospitals, clinics, dental, diagnostics), Real Estate (developers, agencies, brokers, property management), Education (universities, colleges, coaching institutes, training centres), Hospitality (hotels, resorts, travel), Financial Services, Automotive, Professional Services (law, accounting, consulting), Fitness & Wellness, and E-commerce/D2C. " +
+      "CRITICAL: Do NOT default to D2C/e-commerce unless the operator asked for it. If the operator does not specify an industry, diversify across multiple verticals (e.g., Healthcare, Real Estate, Education, Hospitality, Professional Services). " +
+      "ALWAYS infer sensible defaults from the business profile when details are omitted (keep missing_critical_details empty unless truly impossible to proceed). " +
       "Use the business profile ONLY for verified capabilities — NEVER invent unimplemented integrations. " +
-      "Return strict JSON with keys: summary (string), missing_critical_details (string array of at most 3 items, empty if prompt is sufficient), and spec object with keys: " +
-      "campaign_name, objective, target_geography, target_industries (string[]), company_size_or_maturity (string|null), " +
-      "target_roles (string[]), product_or_service, problems_to_identify (string[]), desired_prospect_count (number 1..200), " +
-      "preferred_channels (array from email, linkedin, whatsapp, instagram, other), search_queries (3-4 targeted web search queries returning official business websites, avoiding marketplaces/news/directories), " +
-      "exclusions (string[]), min_qualification_score (0..100), additional_instructions (string|null), " +
+      "Return strict JSON with keys: summary (string), missing_critical_details (string[]), and spec object with keys: " +
+      "campaign_name, objective, target_geography, target_location (string|null — e.g. 'Delhi NCR' or 'Bangalore'), target_industries (string[]), company_size_or_maturity (string|null), " +
+      "target_roles (string[] tailored to each industry — e.g. Managing Director, Medical Director, Director/Admissions Head, General Manager, Partner, Founder, Head of Operations/Sales), " +
+      "product_or_service, problems_to_identify (string[] tailored to each industry's real enquiry workflows), desired_prospect_count (number 1..80), " +
+      "preferred_channels (array from email, linkedin, whatsapp, instagram, other), " +
+      "query_plans (array of 2-6 objects {query, industry, max_results} targeting official business websites per industry — NEVER news/marketplaces/directories like Practo, MagicBricks, 99acres, JustDial, Shiksha, MakeMyTrip, TripAdvisor, Booking.com), " +
+      "search_queries (string[] matching query_plans), exclusions (string[]), min_qualification_score (0..100), additional_instructions (string|null), " +
       "scoring_weights (object summing to 100 with keys: product_relevance, whatsapp_opportunity, engagement_complexity, ecommerce_maturity, growth_signals, decision_maker_accessibility, evidence_quality).",
     userPayload: {
       operator_prompt: input.prompt,
@@ -420,28 +472,15 @@ export async function interpretFollowUpInstruction(input: {
     };
   }
 
-  // "Find more companies in skincare", "Find 20 more fashion brands", etc.
-  if (/\bfind\s+(?:\d+\s+)?more\b|\bdiscover\s+more\b|\badd\s+more\s+(?:companies|brands|prospects|businesses)\b/i.test(text)) {
-    const countMatch = text.match(/\b(\d{1,3})\s*(?:more\s+)?(?:brands?|companies|businesses|prospects|leads)?\b/i);
+  // "Find more healthcare clinics", "Find 20 more hotels in Bangalore", etc.
+  if (/\bfind\s+(?:\d+\s+)?more\b|\bdiscover\s+more\b|\badd\s+more\s+(?:companies|brands|prospects|businesses|clinics|hospitals|hotels|institutes|firms|agencies|developers)\b/i.test(text)) {
+    const countMatch = text.match(/\b(\d{1,3})\s*(?:more\s+)?(?:brands?|companies|businesses|prospects|leads|clinics|hospitals|hotels|resorts|institutes|firms|agencies|developers)?\b/i);
     const requestedCount = countMatch
       ? Math.max(5, Math.min(50, Number.parseInt(countMatch[1], 10)))
       : 15;
-    const newIndustries: string[] = [];
-    const patterns: Array<[RegExp, string]> = [
-      [/skincare/i, "Skincare"],
-      [/beauty|cosmetics/i, "Beauty"],
-      [/fashion|apparel|clothing/i, "Fashion & Apparel"],
-      [/personal\s*care|haircare|grooming/i, "Personal Care"],
-      [/food|beverage|coffee|snack/i, "Food & Beverages"],
-      [/nutrition|wellness|supplement/i, "Nutrition & Wellness"],
-      [/lifestyle|home\s*decor|jewellery/i, "Lifestyle"],
-      [/shopify/i, "Shopify Online Stores"],
-      [/retail|local/i, "Local Retail"],
-      [/education|coaching/i, "Education & Coaching"],
-    ];
-    for (const [pat, label] of patterns) {
-      if (pat.test(text) && !newIndustries.includes(label)) newIndustries.push(label);
-    }
+    const newIndustries = detectIndustryIdsFromText(text).map(
+      (id) => INDUSTRY_PLAYBOOKS[id].canonicalLabel,
+    );
     return {
       actionType: "discover_more",
       summary: `Queue discovery for ${requestedCount} more ${newIndustries.length ? newIndustries.join(", ") : "matching"} businesses.`,

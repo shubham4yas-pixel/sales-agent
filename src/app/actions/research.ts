@@ -217,15 +217,38 @@ export async function prepareDraftsAction(
     : null;
 
   const plan = extractPlanFromNotes(campaign.notes);
+  const rawMeta = isSafeRecord(researchResult.data?.raw_sources_metadata)
+    ? researchResult.data.raw_sources_metadata
+    : {};
+  const strArr = (v: unknown) =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+
   const generated = await generatePersonalizedOutreach({
     prospectName: prospect.business_name,
     websiteUrl: prospect.website_url,
-    industry: prospect.industry,
+    industry: prospect.industry ?? campaign.target_industry,
     senderBusiness: business,
     verifiedFacts: facts,
     recommendedOpportunity:
       scoreResult.data?.recommended_use_case ??
-      "AI-powered WhatsApp responses with business-specific knowledge and customer memory",
+      "AI-powered customer communication with business-specific knowledge and customer memory",
+    companyContext: {
+      businessSummary: researchResult.data?.business_fit_summary ?? prospect.description,
+      productsAndServices:
+        typeof rawMeta.products_and_services === "string"
+          ? rawMeta.products_and_services
+          : prospect.products_services,
+      targetCustomers:
+        typeof rawMeta.target_customers === "string"
+          ? rawMeta.target_customers
+          : prospect.target_customers,
+      businessModel: typeof rawMeta.business_model === "string" ? rawMeta.business_model : null,
+      pricingInfo: typeof rawMeta.pricing_info === "string" ? rawMeta.pricing_info : null,
+      supportChannels: strArr(rawMeta.support_channels),
+      communicationChallenges: strArr(researchResult.data?.communication_challenges),
+      automationOpportunities: strArr(researchResult.data?.automation_opportunities),
+      sourceUrls: strArr(researchResult.data?.source_urls),
+    },
     primaryContact,
     channels: plan?.spec.preferredChannels,
     rewriteInstruction: input.rewriteInstruction ?? plan?.spec.additionalInstructions ?? null,

@@ -91,6 +91,12 @@ export interface DiscoveryJobCursorState {
   warnings: string[];
 }
 
+export interface DiscoveryQueryPlan {
+  query: string;
+  industry: string;
+  maxResults: number;
+}
+
 export interface DiscoveryProviderSearchContext {
   businessName: string;
   businessIndustry: string | null;
@@ -104,6 +110,8 @@ export interface DiscoveryProviderSearchContext {
   maxResults: number;
   customQuery?: string | null;
   searchQueries?: string[];
+  queryPlans?: DiscoveryQueryPlan[];
+  excludeDomains?: string[];
 }
 
 export interface DiscoveryProviderResult {

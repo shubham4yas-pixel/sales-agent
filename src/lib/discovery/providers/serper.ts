@@ -1,7 +1,7 @@
 import { getSalesAgentSerperApiKey } from "@/lib/config/env";
 import { normalizeBusinessName, normalizeDomain } from "../dedup";
 import { isRestrictedSocialDomain, parseHttpOrHttpsUrl } from "../ssrf-guard";
-import { buildTavilySearchQueries } from "./tavily";
+import { buildDiscoveryQueryPlans } from "./tavily";
 import type {
   DiscoveryCandidate,
   DiscoveryProvider,
@@ -32,14 +32,19 @@ export class SerperDiscoveryProvider implements DiscoveryProvider {
       );
     }
 
-    const queries = buildTavilySearchQueries(context);
-    const targetCap = Math.max(1, Math.min(context.maxResults, 50));
+    const queryPlans = buildDiscoveryQueryPlans(context);
+    const queries = queryPlans.map((p) => p.query);
+    const targetCap = Math.max(1, Math.min(context.maxResults, 80));
+    const excludedSet = new Set(
+      (context.excludeDomains ?? []).map((d) => d.trim().toLowerCase().replace(/^www\./, "")).filter(Boolean),
+    );
     const seen = new Set<string>();
     const candidates: DiscoveryCandidate[] = [];
     const warnings: string[] = [];
 
-    for (const query of queries) {
+    for (const plan of queryPlans) {
       if (candidates.length >= targetCap) break;
+      const query = plan.query;
       let response: Response | null = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -88,7 +93,7 @@ export class SerperDiscoveryProvider implements DiscoveryProvider {
         const parsed = parseHttpOrHttpsUrl(rawUrl);
         if (!parsed || isRestrictedSocialDomain(parsed.hostname)) continue;
         const domain = normalizeDomain(parsed.toString());
-        if (!domain || seen.has(`domain:${domain}`)) continue;
+        if (!domain || excludedSet.has(domain) || seen.has(`domain:${domain}`)) continue;
         seen.add(`domain:${domain}`);
 
         const title = typeof item.title === "string" ? item.title.trim() : null;
@@ -106,7 +111,7 @@ export class SerperDiscoveryProvider implements DiscoveryProvider {
           companyName,
           website: parsed.toString(),
           domain,
-          industry: context.targetIndustry ?? null,
+          industry: plan.industry || context.targetIndustry || null,
           country: context.targetCountry ?? null,
           city: context.targetLocation ?? null,
           description: snippet ? snippet.slice(0, 400) : null,

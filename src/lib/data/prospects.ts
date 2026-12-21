@@ -107,11 +107,13 @@ export async function listProspectsForReview(
     campaignId?: string | null;
     filter?: ProspectQueueFilter;
     search?: string;
+    industry?: string;
     limit?: number;
   },
 ): Promise<{
   items: ProspectQueueItem[];
   counts: ProspectReviewCounts;
+  industries: string[];
 }> {
   const emptyCounts: ProspectReviewCounts = {
     all: 0,
@@ -122,7 +124,7 @@ export async function listProspectsForReview(
   };
 
   if (!UUID_REGEX.test(input.businessId)) {
-    return { items: [], counts: emptyCounts };
+    return { items: [], counts: emptyCounts, industries: [] };
   }
 
   let query = supabase
@@ -138,10 +140,17 @@ export async function listProspectsForReview(
 
   const { data: rows, error } = await query;
   if (error || !rows) {
-    return { items: [], counts: emptyCounts };
+    return { items: [], counts: emptyCounts, industries: [] };
   }
 
   const typedRows = rows as SalesProspectRecord[];
+  const industries = Array.from(
+    new Set(
+      typedRows
+        .map((r) => r.industry?.trim())
+        .filter((ind): ind is string => Boolean(ind)),
+    ),
+  ).sort((a, b) => a.localeCompare(b));
   const counts: ProspectReviewCounts = {
     all: typedRows.length,
     pending_review: typedRows.filter((r) => r.review_status === "pending_review").length,
@@ -179,8 +188,12 @@ export async function listProspectsForReview(
 
   const activeFilter = input.filter ?? "pending_review";
   const searchTerm = input.search?.trim().toLowerCase() ?? "";
+  const industryFilter = input.industry?.trim().toLowerCase() ?? "";
 
   const filtered = typedRows.filter((row) => {
+    if (industryFilter && (row.industry ?? "").trim().toLowerCase() !== industryFilter) {
+      return false;
+    }
     if (activeFilter === "pending_review" && row.review_status !== "pending_review") {
       return false;
     }
@@ -261,5 +274,5 @@ export async function listProspectsForReview(
     };
   });
 
-  return { items, counts };
+  return { items, counts, industries };
 }

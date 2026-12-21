@@ -42,11 +42,18 @@ export interface CampaignExecutionSnapshot {
     estimatedAiCostUsd: number;
     conversionRatePct: number;
   };
+  industries: string[];
   topProspects: Array<{
     id: string;
     business_name: string;
     website_url: string | null;
     industry: string | null;
+    description: string | null;
+    business_opportunity: string | null;
+    evidence_count: number;
+    verified_fact_sample: string | null;
+    email_draft_subject: string | null;
+    email_draft_preview: string | null;
     latest_score: number | null;
     priority: string;
     pipeline_stage: string;
@@ -76,7 +83,7 @@ export async function getCampaignExecutionSnapshot(
 
   if (!campaign) return null;
 
-  const [prospectsRes, dmsRes, researchRes, draftsRes, activitiesRes, followupsRes, replyCountRes, jobCostsRes] =
+  const [prospectsRes, dmsRes, researchRes, draftsRes, activitiesRes, followupsRes, replyCountRes, jobCostsRes, scoresRes] =
     await Promise.all([
       supabase
         .from("sales_prospects")
@@ -91,9 +98,10 @@ export async function getCampaignExecutionSnapshot(
         .eq("campaign_id", campaignId),
       supabase
         .from("sales_research")
-        .select("prospect_id, estimated_cost_usd")
+        .select("prospect_id, estimated_cost_usd, verified_facts, business_fit_summary, researched_at")
         .eq("business_id", businessId)
-        .eq("campaign_id", campaignId),
+        .eq("campaign_id", campaignId)
+        .order("researched_at", { ascending: false }),
       supabase
         .from("sales_outreach_drafts")
         .select("*")
@@ -122,6 +130,12 @@ export async function getCampaignExecutionSnapshot(
         .select("estimated_cost_usd")
         .eq("business_id", businessId)
         .eq("campaign_id", campaignId),
+      supabase
+        .from("sales_scores")
+        .select("prospect_id, recommended_use_case, scored_at")
+        .eq("business_id", businessId)
+        .eq("campaign_id", campaignId)
+        .order("scored_at", { ascending: false }),
     ]);
 
   const plan = extractPlanFromNotes(campaign.notes);
@@ -130,6 +144,37 @@ export async function getCampaignExecutionSnapshot(
   const prospects = (prospectsRes.data ?? []) as SalesProspectRecord[];
   const dms = (dmsRes.data ?? []) as SalesDecisionMakerRecord[];
   const researchRows = researchRes.data ?? [];
+  const latestResearchByProspect = new Map<
+    string,
+    { evidenceCount: number; sampleFact: string | null; summary: string | null }
+  >();
+  for (const r of researchRows) {
+    if (latestResearchByProspect.has(r.prospect_id)) continue;
+    const rawFacts = Array.isArray(r.verified_facts) ? r.verified_facts : [];
+    const firstObj =
+      rawFacts[0] && typeof rawFacts[0] === "object" && !Array.isArray(rawFacts[0])
+        ? (rawFacts[0] as Record<string, unknown>)
+        : null;
+    const sample =
+      firstObj && typeof firstObj.claim === "string"
+        ? firstObj.claim
+        : firstObj && typeof firstObj.quote === "string"
+          ? firstObj.quote
+          : null;
+    latestResearchByProspect.set(r.prospect_id, {
+      evidenceCount: rawFacts.length,
+      sampleFact: sample,
+      summary: typeof r.business_fit_summary === "string" ? r.business_fit_summary : null,
+    });
+  }
+
+  const latestOpportunityByProspect = new Map<string, string>();
+  for (const s of scoresRes.data ?? []) {
+    if (!latestOpportunityByProspect.has(s.prospect_id) && s.recommended_use_case) {
+      latestOpportunityByProspect.set(s.prospect_id, s.recommended_use_case);
+    }
+  }
+
   const drafts = (draftsRes.data ?? []) as SalesOutreachDraftRecord[];
   const activities = (activitiesRes.data ?? []) as SalesActivityRecord[];
   const followups = (followupsRes.data ?? []) as SalesFollowupRecord[];
@@ -221,12 +266,21 @@ export async function getCampaignExecutionSnapshot(
       ? Math.round((convertedProspects.length / sentProspects.length) * 1000) / 10
       : 0;
 
+  const industries = Array.from(
+    new Set(
+      activeProspects
+        .map((p) => p.industry?.trim())
+        .filter((i): i is string => Boolean(i)),
+    ),
+  ).sort((a, b) => a.localeCompare(b));
+
   return {
     campaignId: campaign.id,
     campaignName: campaign.name,
     campaignStatus: campaign.status,
     objective: campaign.objective,
     plan,
+    industries,
     pipeline: {
       discovered: activeProspects.length,
       researched: activeProspects.filter((p) => researchedIds.has(p.id) || p.latest_score !== null).length,
@@ -254,17 +308,28 @@ export async function getCampaignExecutionSnapshot(
       estimatedAiCostUsd: Number((researchCost + draftCost + discoveryCost).toFixed(4)),
       conversionRatePct,
     },
-    topProspects: activeProspects.slice(0, 60).map((p) => {
+    topProspects: activeProspects.slice(0, 80).map((p) => {
       const pDms = (dmsByProspect.get(p.id) ?? []).sort(
         (a, b) => Number(b.is_primary) - Number(a.is_primary),
       );
       const primary = pDms[0] ?? null;
       const pDrafts = draftsByProspect.get(p.id) ?? [];
+      const initialEmailDraft =
+        pDrafts.find((d) => d.channel === "email" && d.approach !== "follow_up") ??
+        pDrafts.find((d) => d.channel === "email") ??
+        null;
+      const rInfo = latestResearchByProspect.get(p.id);
       return {
         id: p.id,
         business_name: p.business_name,
         website_url: p.website_url,
         industry: p.industry,
+        description: rInfo?.summary ?? p.description ?? null,
+        business_opportunity: latestOpportunityByProspect.get(p.id) ?? null,
+        evidence_count: rInfo?.evidenceCount ?? 0,
+        verified_fact_sample: rInfo?.sampleFact ?? null,
+        email_draft_subject: initialEmailDraft?.subject ?? null,
+        email_draft_preview: initialEmailDraft?.body ?? null,
         latest_score: p.latest_score,
         priority: p.priority,
         pipeline_stage: p.pipeline_stage,

@@ -3,6 +3,7 @@ import {
   normalizeExecutionScoringWeights,
   type ExecutionScoringWeights,
 } from "@/lib/config/rubric";
+import { getIndustryPlaybook } from "@/lib/industries/taxonomy";
 import {
   compactText,
   isSafeRecord,
@@ -35,11 +36,13 @@ export function evaluateLeadQualification(input: {
   verifiedFacts: EvidenceItem[];
   browserReport: BrowserResearchReport;
   decisionMakers: DiscoveredDecisionMaker[];
+  industry?: string | null;
   rawAiScores?: unknown;
   weights?: Partial<ExecutionScoringWeights> | null;
   highThreshold?: number;
   mediumThreshold?: number;
 }): QualificationResult {
+  const playbook = getIndustryPlaybook(input.industry);
   const weights = normalizeExecutionScoringWeights(
     input.weights ?? DEFAULT_EXECUTION_SCORING_WEIGHTS,
   );
@@ -112,25 +115,31 @@ export function evaluateLeadQualification(input: {
     }
 
     if (dim === "ecommerce_maturity") {
+      // Multi-industry digital & operational maturity (works equally fairly for Healthcare, Real Estate, Education, Hospitality, Law, Auto, and E-commerce!)
       const stack = input.browserReport.ecommerceStack;
+      const supportChannels = input.browserReport.supportChannels;
       const pagesCount = input.browserReport.pages.length;
       const hasPricing = input.browserReport.pricingHints.length > 0;
+      const hasGrowth = input.browserReport.growthSignals.length > 0;
       const rawEntry = isSafeRecord(rawScores[dim]) ? rawScores[dim] : {};
       const validRefs = Array.isArray(rawEntry.fact_indexes)
         ? rawEntry.fact_indexes.filter((i): i is number => typeof i === "number" && Number.isInteger(i) && i >= 0 && i < input.verifiedFacts.length)
         : [];
       let ratio = 0;
-      if (stack.length >= 2) ratio += 0.5;
-      else if (stack.length === 1) ratio += 0.35;
-      if (hasPricing) ratio += 0.2;
-      if (pagesCount >= 3) ratio += 0.2;
+      if (pagesCount >= 3) ratio += 0.35;
+      else if (pagesCount >= 2) ratio += 0.2;
+      if (supportChannels.length >= 3) ratio += 0.3;
+      else if (supportChannels.length >= 1) ratio += 0.15;
+      if (stack.length >= 1 || hasPricing || hasGrowth) ratio += 0.2;
+      if (stack.length >= 2) ratio += 0.15;
       if (validRefs.length > 0 && typeof rawEntry.rating === "number" && Number.isFinite(rawEntry.rating)) {
         ratio = Math.max(ratio, Math.min(1, rawEntry.rating / 5));
       }
       const score = facts.length === 0 ? 0 : Math.min(weight, Math.round(Math.min(1, ratio) * weight));
       const detailParts: string[] = [];
-      if (stack.length > 0) detailParts.push(`stack detected (${stack.slice(0, 4).join(", ")})`);
-      if (hasPricing) detailParts.push("public pricing observed");
+      if (stack.length > 0) detailParts.push(`tools detected (${stack.slice(0, 3).join(", ")})`);
+      if (supportChannels.length > 0) detailParts.push(`${supportChannels.length} enquiry channel(s)`);
+      if (hasPricing) detailParts.push("public pricing/packages visible");
       if (pagesCount >= 2) detailParts.push(`${pagesCount} official pages inspected`);
       dimensions[dim] = {
         dimension: dim,
@@ -141,8 +150,8 @@ export function evaluateLeadQualification(input: {
           typeof rawEntry.reason === "string" && rawEntry.reason.trim() && validRefs.length > 0
             ? compactText(rawEntry.reason, 280)
             : detailParts.length > 0
-              ? `Observed: ${detailParts.join("; ")}.`
-              : "Insufficient e-commerce infrastructure evidence.",
+              ? `Digital/operational maturity: ${detailParts.join("; ")}.`
+              : "Insufficient digital operations evidence.",
         evidenceIndexes: validRefs,
       };
       continue;
@@ -194,18 +203,33 @@ export function evaluateLeadQualification(input: {
         ? compactText(rawEntry.reason, 300)
         : "Insufficient cited source evidence.";
 
-    // Deterministic evidence floor/cap rules for truthfulness
+    // Deterministic commercial-fit guardrails: NEVER award high scores merely for mentioning WhatsApp!
     if (dim === "whatsapp_opportunity") {
-      if (input.browserReport.whatsappDetected) {
-        if (ratio === 0) ratio = 0.75;
+      const hasActionableWhatsapp = input.browserReport.whatsappSignals.some((s) =>
+        /wa\.me|api\.whatsapp|widget|platform|helpline/i.test(s),
+      );
+      const hasRealEnquiryVolumeSignals = input.browserReport.supportChannels.length >= 2;
+
+      if (hasActionableWhatsapp && hasRealEnquiryVolumeSignals) {
+        // Active enquiry link + multi-channel workflow warrants strong opportunity consideration
+        if (ratio === 0) ratio = 0.65;
         if (!validRefs.length) {
-          reason = `Observed WhatsApp signal: ${input.browserReport.whatsappSignals[0]}.`;
+          reason = `Observed active messaging channel alongside ${input.browserReport.supportChannels.length} enquiry channels.`;
+        }
+      } else if (input.browserReport.whatsappDetected && !hasRealEnquiryVolumeSignals) {
+        // Mere footer mention of WhatsApp MUST NOT inflate lead score
+        ratio = Math.min(ratio, 0.35);
+        reason = `${reason} (Capped: WhatsApp mention alone does not confirm enquiry automation fit.)`;
+      } else if (hasRealEnquiryVolumeSignals) {
+        // High-enquiry non-WhatsApp industries (Healthcare/Real Estate/Education/Hospitality) still qualify on workflow fit!
+        ratio = Math.min(Math.max(ratio, 0.55), 0.75);
+        if (!validRefs.length) {
+          reason = `Potential ${playbook.canonicalLabel} workflow fit based on ${input.browserReport.supportChannels.slice(0, 3).join(", ")}.`;
         }
       } else {
-        // Without observed WhatsApp channel, treat opportunity strictly as hypothesis and cap at 50%
-        ratio = Math.min(ratio, 0.5);
+        ratio = Math.min(ratio, 0.4);
         if (validRefs.length > 0 && ratio > 0) {
-          reason = `${reason} (Capped: no existing WhatsApp channel confirmed on fetched pages.)`;
+          reason = `${reason} (Capped: limited public enquiry workflow evidence.)`;
         }
       }
     }
@@ -256,12 +280,9 @@ export function evaluateLeadQualification(input: {
     totalScore >= highThreshold ? "high" : totalScore >= mediumThreshold ? "medium" : "low";
 
   const hasSupport = distinctTopics.has("support") || input.browserReport.supportChannels.length > 0;
-  const hasWhatsapp = input.browserReport.whatsappDetected;
-  const strongestOpportunity = hasWhatsapp && hasSupport
-    ? "AI-powered WhatsApp responses with business-specific FAQ & customer memory for existing WhatsApp support volume"
-    : hasSupport
-      ? "Automating repetitive product, order, and return enquiries on WhatsApp with customer conversation context"
-      : "Guided product discovery and enquiry handling via WhatsApp Business Cloud API";
+  const strongestOpportunity = hasSupport
+    ? `${playbook.canonicalLabel}: ${playbook.potentialUseCases[0]}`
+    : `${playbook.canonicalLabel}: ${playbook.salesAngle}`;
 
   const recommendedUseCase = strongestOpportunity;
 

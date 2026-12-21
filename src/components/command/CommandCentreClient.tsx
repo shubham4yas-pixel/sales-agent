@@ -33,8 +33,9 @@ interface RuntimeFlags {
 }
 
 const EXAMPLE_PROMPTS = [
-  "Find 50 Indian D2C skincare and beauty brands with active online stores. Research their websites, identify founders or marketing leaders, evaluate WhatsApp automation opportunities, prepare personalised cold emails and LinkedIn messages, and rank them by fit.",
-  "Find 30 early-stage Indian fashion brands expanding online that could benefit from AI-powered WhatsApp customer support. Research them, find founders, prepare concise outreach and organise the campaign.",
+  "Find 30 healthcare businesses and 30 real estate companies in India that could benefit from ClientWeb. Research their operations, identify founders and relevant decision-makers, find verified business emails, score their potential and prepare personalised sales emails.",
+  "Find 50 coaching institutes in Delhi NCR and prepare personalised outreach explaining how ClientWeb can help manage admission enquiries and prospective student communication.",
+  "Find 25 hotels in Bangalore that receive substantial customer enquiries and prepare customised pitches.",
 ];
 
 const PIPELINE_STAGES: Array<{
@@ -70,6 +71,8 @@ export function CommandCentreClient({
   const [followUp, setFollowUp] = useState("");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [industryFilter, setIndustryFilter] = useState<string>("");
+  const [expandedDraftId, setExpandedDraftId] = useState<string | null>(null);
   const [isRunningLoop, setIsRunningLoop] = useState(false);
   const [isPending, startTransition] = useTransition();
 
@@ -590,17 +593,37 @@ export function CommandCentreClient({
           </div>
 
           {/* Ranked Prospects Execution Table */}
+          {(() => {
+            const visibleProspects = snapshot.topProspects.filter((p) =>
+              industryFilter ? (p.industry ?? "").toLowerCase() === industryFilter.toLowerCase() : true,
+            );
+            return (
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--sa-border)] px-5 py-3.5">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--sa-ink)]">
-                  Ranked Prospects ({snapshot.topProspects.length})
+                  Ranked Prospects ({visibleProspects.length})
                 </h2>
                 <p className="text-xs text-[var(--sa-muted)]">
-                  Ordered by evidence-backed qualification score out of 100.
+                  Ordered by commercial fit &amp; evidence-backed score out of 100 across industries.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {snapshot.industries.length > 0 ? (
+                  <select
+                    aria-label="Filter ranked prospects by industry"
+                    value={industryFilter}
+                    onChange={(e) => setIndustryFilter(e.target.value)}
+                    className="rounded-lg border border-[var(--sa-border)] bg-[var(--sa-canvas)] px-2.5 py-1.5 text-xs text-[var(--sa-ink)]"
+                  >
+                    <option value="">All industries ({snapshot.industries.length})</option>
+                    {snapshot.industries.map((ind) => (
+                      <option key={ind} value={ind}>
+                        {ind}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
                 <Link
                   href="/outreach"
                   className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
@@ -614,42 +637,57 @@ export function CommandCentreClient({
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/60 text-[11px] uppercase tracking-wider text-[var(--sa-muted)]">
                   <tr>
-                    <th className="px-4 py-2.5">Company</th>
+                    <th className="px-4 py-2.5">Company &amp; Industry</th>
+                    <th className="px-4 py-2.5">Opportunity &amp; Evidence</th>
                     <th className="px-4 py-2.5">Score</th>
-                    <th className="px-4 py-2.5">Stage</th>
                     <th className="px-4 py-2.5">Decision-Maker / Contact</th>
-                    <th className="px-4 py-2.5">Drafts</th>
-                    <th className="px-4 py-2.5">Action</th>
+                    <th className="px-4 py-2.5">Draft / Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--sa-border)]">
-                  {snapshot.topProspects.slice(0, 25).map((p) => (
-                    <tr key={p.id} className="hover:bg-[var(--sa-surface-subtle)]/40">
-                      <td className="px-4 py-2.5">
+                  {visibleProspects.slice(0, 40).map((p) => (
+                    <tr key={p.id} className="align-top hover:bg-[var(--sa-surface-subtle)]/40">
+                      <td className="max-w-[230px] px-4 py-2.5">
                         <Link
                           href={`/prospects/${p.id}`}
                           className="font-semibold text-[var(--sa-ink)] hover:text-indigo-600 dark:hover:text-indigo-400"
                         >
                           {p.business_name}
                         </Link>
-                        <div className="text-[11px] text-[var(--sa-muted)]">
-                          {p.industry ?? "Unclassified"}
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <StatusBadge label={p.industry ?? "Unclassified"} tone="info" />
                         </div>
+                        {p.description ? (
+                          <p className="mt-1 line-clamp-2 text-[11px] text-[var(--sa-muted)]">
+                            {p.description}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="max-w-[280px] px-4 py-2.5">
+                        <p className="line-clamp-2 text-[11px] font-medium text-[var(--sa-ink-secondary)]">
+                          {p.business_opportunity ?? "Pending research assessment"}
+                        </p>
+                        <p className="mt-1 text-[10px] text-[var(--sa-muted)]">
+                          {p.evidence_count > 0
+                            ? `${p.evidence_count} verified evidence item(s)`
+                            : "No research evidence yet"}
+                          {p.verified_fact_sample ? ` · “${p.verified_fact_sample.slice(0, 75)}${p.verified_fact_sample.length > 75 ? "…" : ""}”` : ""}
+                        </p>
                       </td>
                       <td className="px-4 py-2.5 font-mono font-semibold text-[var(--sa-ink)]">
-                        {p.latest_score !== null ? `${p.latest_score}/100` : "—"}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <StatusBadge
-                          label={p.pipeline_stage.replace(/_/g, " ")}
-                          tone={
-                            p.pipeline_stage === "qualified" || p.pipeline_stage === "responded" || p.pipeline_stage === "demo_scheduled"
-                              ? "success"
-                              : p.pipeline_stage === "contacted" || p.pipeline_stage === "researched"
-                                ? "info"
-                                : "neutral"
-                          }
-                        />
+                        <div>{p.latest_score !== null ? `${p.latest_score}/100` : "—"}</div>
+                        <div className="mt-1 font-sans">
+                          <StatusBadge
+                            label={p.pipeline_stage.replace(/_/g, " ")}
+                            tone={
+                              p.pipeline_stage === "qualified" || p.pipeline_stage === "responded" || p.pipeline_stage === "demo_scheduled"
+                                ? "success"
+                                : p.pipeline_stage === "contacted" || p.pipeline_stage === "researched"
+                                  ? "info"
+                                  : "neutral"
+                            }
+                          />
+                        </div>
                       </td>
                       <td className="px-4 py-2.5">
                         {p.primary_contact_name ? (
@@ -660,38 +698,73 @@ export function CommandCentreClient({
                         ) : null}
                         <div className="text-[11px] text-[var(--sa-muted)]">
                           {p.primary_contact_role ?? "Pending lookup"}
-                          {p.primary_contact_email
-                            ? ` · ${p.primary_contact_email}${p.primary_contact_email_verified ? " (verified)" : ""}`
-                            : ""}
                         </div>
+                        {p.primary_contact_email ? (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px]">
+                            <span className="text-[var(--sa-ink-secondary)]">{p.primary_contact_email}</span>
+                            <StatusBadge
+                              label={p.primary_contact_email_verified ? "Verified" : "Unverified"}
+                              tone={p.primary_contact_email_verified ? "success" : "warning"}
+                            />
+                          </div>
+                        ) : (
+                          <div className="mt-0.5 text-[10px] text-[var(--sa-muted)]">No public email</div>
+                        )}
                         {p.primary_profile_url ? (
                           <a
                             href={p.primary_profile_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline dark:text-indigo-400"
+                            className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline dark:text-indigo-400"
                           >
                             Profile <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
                           </a>
                         ) : null}
                       </td>
-                      <td className="px-4 py-2.5 font-mono text-[var(--sa-ink-secondary)]">
-                        {p.draft_count} ({p.approved_draft_count} ok)
-                      </td>
                       <td className="px-4 py-2.5">
-                        <Link
-                          href={`/prospects/${p.id}`}
-                          className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-                        >
-                          Dossier <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                        </Link>
+                        <div className="flex flex-col items-start gap-1">
+                          <span className="font-mono text-[11px] text-[var(--sa-ink-secondary)]">
+                            {p.draft_count} draft(s) ({p.approved_draft_count} ok)
+                          </span>
+                          {p.email_draft_preview ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedDraftId(expandedDraftId === p.id ? null : p.id)
+                              }
+                              className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                            >
+                              {expandedDraftId === p.id ? "Hide email draft" : "Preview email"}
+                            </button>
+                          ) : null}
+                          <Link
+                            href={`/prospects/${p.id}`}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                          >
+                            Dossier <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                          </Link>
+                        </div>
+                        {expandedDraftId === p.id && p.email_draft_preview ? (
+                          <div className="mt-2 max-w-[280px] rounded-lg border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)] p-2 text-[11px] text-[var(--sa-ink-secondary)]">
+                            {p.email_draft_subject ? (
+                              <p className="font-semibold text-[var(--sa-ink)]">
+                                {p.email_draft_subject}
+                              </p>
+                            ) : null}
+                            <p className="mt-1 whitespace-pre-wrap leading-relaxed">
+                              {p.email_draft_preview}
+                            </p>
+                          </div>
+                        ) : null}
                       </td>
                     </tr>
                   ))}
-                  {snapshot.topProspects.length === 0 ? (
+                  {visibleProspects.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-4 py-6 text-center text-[var(--sa-muted)]">
-                        No prospects discovered yet for this campaign.
+                      <td colSpan={5} className="px-4 py-6 text-center text-[var(--sa-muted)]">
+                        {industryFilter
+                          ? `No prospects found in ${industryFilter}.`
+                          : "No prospects discovered yet for this campaign."}
                       </td>
                     </tr>
                   ) : null}
@@ -699,6 +772,8 @@ export function CommandCentreClient({
               </table>
             </div>
           </Card>
+            );
+          })()}
 
           {/* Recent Execution Activity Log */}
           {snapshot.recentActivities.length > 0 ? (

@@ -27,6 +27,7 @@ async function ProspectsContent({
     filter?: string;
     q?: string;
     scope?: string;
+    industry?: string;
   }>;
 }) {
   const context = await getAppContext();
@@ -46,6 +47,7 @@ async function ProspectsContent({
   const activeBusiness = context.activeBusiness;
   const activeCampaign = context.activeCampaign;
   const searchQuery = params.q?.trim() ?? "";
+  const industryFilter = params.industry?.trim() ?? "";
 
   let initialData: Awaited<ReturnType<typeof listProspectsForReview>> = {
     items: [],
@@ -56,6 +58,7 @@ async function ProspectsContent({
       rejected: 0,
       duplicates: 0,
     },
+    industries: [],
   };
 
   if (activeBusiness) {
@@ -65,6 +68,7 @@ async function ProspectsContent({
       campaignId: scopeAllCampaigns ? null : (activeCampaign?.id ?? null),
       filter: activeFilter,
       search: searchQuery,
+      industry: industryFilter,
     });
   }
 
@@ -75,6 +79,8 @@ async function ProspectsContent({
       scopeAllCampaigns={scopeAllCampaigns}
       initialFilter={activeFilter}
       initialSearch={searchQuery}
+      initialIndustry={industryFilter}
+      availableIndustries={initialData.industries}
       initialItems={initialData.items}
       initialCounts={initialData.counts}
     />
@@ -88,6 +94,7 @@ export default function ProspectsPage({
     filter?: string;
     q?: string;
     scope?: string;
+    industry?: string;
   }>;
 }) {
   return (
