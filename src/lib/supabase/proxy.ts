@@ -15,6 +15,7 @@ export const PUBLIC_PREFIXES = [
   "/auth/error",
   "/api/health",
   "/api/unsubscribe",
+  "/api/track",
   "/api/webhooks/resend",
   "/api/cron/tick",
 ];

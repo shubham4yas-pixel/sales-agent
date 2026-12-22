@@ -7,10 +7,12 @@ import { getSalesAgentRuntimeSummary } from "@/lib/config/env";
 import { getAppContext } from "@/lib/data/context";
 import { getLinkedInWorkflowReadiness } from "@/lib/outreach/linkedin";
 import { getSafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
+import { buildEmailTrackingSummaries } from "@/lib/outreach/tracking-summary";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type {
   SalesActivityRecord,
   SalesDecisionMakerRecord,
+  SalesGmailThreadRecord,
   SalesOutreachDraftRecord,
   SalesProspectRecord,
 } from "@/types/database";
@@ -37,7 +39,7 @@ async function OutreachContent() {
   const campaignId = context.activeCampaign.id;
   const supabase = await createServerSupabaseClient();
 
-  const [draftsRes, prospectsRes, dmsRes, activitiesRes, gmailStatus] = await Promise.all([
+  const [draftsRes, prospectsRes, dmsRes, activitiesRes, gmailThreadsRes, gmailStatus] = await Promise.all([
     supabase
       .from("sales_outreach_drafts")
       .select("*")
@@ -57,18 +59,42 @@ async function OutreachContent() {
       .eq("campaign_id", campaignId),
     supabase
       .from("sales_activities")
-      .select("draft_id, metadata")
+      .select("id, draft_id, activity_type, summary, metadata, occurred_at")
       .eq("business_id", businessId)
       .eq("campaign_id", campaignId)
-      .eq("activity_type", "outreach_logged"),
+      .in("activity_type", ["outreach_logged", "response_received", "note"])
+      .order("occurred_at", { ascending: false })
+      .limit(600),
+    supabase
+      .from("sales_gmail_threads")
+      .select("draft_id, direction, gmail_message_id, gmail_thread_id, sender_email, recipient_email, status, sent_at, replied_at")
+      .eq("business_id", businessId)
+      .eq("campaign_id", campaignId)
+      .limit(400),
     getSafeGmailConnectionStatus(businessId),
   ]);
+
+  const activities = (activitiesRes.data ?? []) as Array<
+    Pick<SalesActivityRecord, "id" | "draft_id" | "activity_type" | "summary" | "metadata" | "occurred_at">
+  >;
+  const gmailThreads = (gmailThreadsRes.error ? [] : (gmailThreadsRes.data ?? [])) as Array<
+    Pick<
+      SalesGmailThreadRecord,
+      "draft_id" | "direction" | "gmail_message_id" | "gmail_thread_id" | "sender_email" | "recipient_email" | "status" | "sent_at" | "replied_at"
+    >
+  >;
+
+  const { byDraftId: trackingByDraft } = buildEmailTrackingSummaries({
+    activities,
+    gmailThreads,
+  });
 
   const sendMetaByDraft = new Map<
     string,
     { provider: string | null; messageId: string | null; threadId: string | null }
   >();
-  for (const act of (activitiesRes.data ?? []) as Array<Pick<SalesActivityRecord, "draft_id" | "metadata">>) {
+  for (const act of activities) {
+    if (act.activity_type !== "outreach_logged") continue;
     if (!act.draft_id || !act.metadata || typeof act.metadata !== "object" || Array.isArray(act.metadata)) continue;
     const meta = act.metadata as Record<string, unknown>;
     sendMetaByDraft.set(act.draft_id, {
@@ -116,6 +142,7 @@ async function OutreachContent() {
         sent_provider: sendMetaByDraft.get(d.id)?.provider ?? null,
         sent_message_id: sendMetaByDraft.get(d.id)?.messageId ?? null,
         gmail_thread_id: sendMetaByDraft.get(d.id)?.threadId ?? null,
+        tracking: trackingByDraft[d.id] ?? null,
       };
     })
     .sort((a, b) => (b.prospect_score ?? 0) - (a.prospect_score ?? 0));

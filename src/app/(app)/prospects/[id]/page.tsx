@@ -5,7 +5,9 @@ import { getSalesAgentRuntimeSummary } from "@/lib/config/env";
 import { getAppContext } from "@/lib/data/context";
 import { UUID_REGEX } from "@/lib/discovery/types";
 import { getSafeGmailConnectionStatus } from "@/lib/outreach/gmail/store";
+import { buildEmailTrackingSummaries } from "@/lib/outreach/tracking-summary";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import type { SalesGmailThreadRecord } from "@/types/database";
 
 export const metadata: Metadata = { title: "Prospect Execution Dossier" };
 export const maxDuration = 60;
@@ -32,7 +34,7 @@ export default async function ProspectResearchPage({
   if (!prospect) notFound();
 
   const scope = { business_id: businessId, campaign_id: prospect.campaign_id, prospect_id: id };
-  const [researchRes, draftsRes, dmsRes, activitiesRes, followupsRes] = await Promise.all([
+  const [researchRes, draftsRes, dmsRes, activitiesRes, followupsRes, gmailThreadsRes] = await Promise.all([
     supabase
       .from("sales_research")
       .select("*")
@@ -55,13 +57,31 @@ export default async function ProspectResearchPage({
       .select("*")
       .match(scope)
       .order("occurred_at", { ascending: false })
-      .limit(20),
+      .limit(60),
     supabase
       .from("sales_followups")
       .select("*")
       .match(scope)
       .order("due_at", { ascending: true }),
+    supabase
+      .from("sales_gmail_threads")
+      .select("draft_id, direction, gmail_message_id, gmail_thread_id, sender_email, recipient_email, status, sent_at, replied_at")
+      .match(scope)
+      .order("sent_at", { ascending: false })
+      .limit(50),
   ]);
+
+  const activities = activitiesRes.data ?? [];
+  const gmailThreads = (gmailThreadsRes.error ? [] : (gmailThreadsRes.data ?? [])) as Array<
+    Pick<
+      SalesGmailThreadRecord,
+      "draft_id" | "direction" | "gmail_message_id" | "gmail_thread_id" | "sender_email" | "recipient_email" | "status" | "sent_at" | "replied_at"
+    >
+  >;
+  const { byDraftId: trackingByDraft, rollup: trackingRollup } = buildEmailTrackingSummaries({
+    activities,
+    gmailThreads,
+  });
 
   const research = researchRes.data;
   const scoreRes = research
@@ -94,8 +114,10 @@ export default async function ProspectResearchPage({
       score={scoreRes.data ?? null}
       decisionMakers={dmsRes.data ?? []}
       drafts={draftsRes.data ?? []}
-      activities={activitiesRes.data ?? []}
+      activities={activities}
       followups={followupsRes.data ?? []}
+      trackingByDraft={trackingByDraft}
+      trackingRollup={trackingRollup}
       emailProviderConfigured={runtime.emailProviderConfigured}
       gmailConnected={gmailStatus.connected}
       gmailAddress={gmailStatus.gmailAddress}

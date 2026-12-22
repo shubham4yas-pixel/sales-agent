@@ -9,7 +9,10 @@ import {
   CheckCircle2,
   ClipboardCopy,
   ExternalLink,
+  Eye,
+  Info,
   Mail,
+  MousePointerClick,
   Send,
   ShieldAlert,
   XCircle,
@@ -23,6 +26,7 @@ import { approveDraftAction } from "@/app/actions/research";
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import type { EmailTrackingSummary } from "@/lib/outreach/tracking-summary";
 
 export interface OutreachQueueRow {
   id: string;
@@ -46,6 +50,7 @@ export interface OutreachQueueRow {
   sent_provider?: string | null;
   sent_message_id?: string | null;
   gmail_thread_id?: string | null;
+  tracking?: EmailTrackingSummary | null;
 }
 
 export function OutreachConsoleClient({
@@ -239,6 +244,18 @@ export function OutreachConsoleClient({
         </Card>
       </div>
 
+      <Card className="flex items-start gap-2.5 border-indigo-500/20 bg-indigo-500/5 p-3.5 text-xs text-[var(--sa-ink-secondary)]">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+        <p className="leading-relaxed">
+          <strong className="text-[var(--sa-ink)]">Native SalesAgent Email Tracking:</strong>{" "}
+          Browser extensions only see emails sent inside the Gmail web UI DOM and cannot track Gmail API sends.
+          SalesAgent embeds its own signed 1×1 open pixel and HMAC-signed link redirects in the HTML part of outgoing messages
+          (unsubscribe links stay unwrapped). <strong>Gmail API submission does not confirm SMTP delivery</strong>;
+          verified delivery is shown only when a provider webhook (e.g. Resend) confirms it. Apple Mail Privacy Protection,
+          image proxies (Google/Yahoo), and security scanners are separated from likely-human opens and never counted as confirmed human reads.
+        </p>
+      </Card>
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
           {[
@@ -367,12 +384,106 @@ export function OutreachConsoleClient({
                 Grounded evidence: “{row.verified_detail_referenced}”
               </p>
             ) : null}
-            {row.sent_provider || row.gmail_thread_id ? (
-              <p className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
-                Sent via {row.sent_provider ?? "manual"}
-                {row.gmail_thread_id ? ` · Gmail thread: ${row.gmail_thread_id}` : ""}
-                {row.sent_message_id ? ` · msg: ${row.sent_message_id}` : ""}
-              </p>
+            {row.sent_provider || row.gmail_thread_id || row.tracking ? (
+              <div className="space-y-2 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/40 p-3 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <StatusBadge
+                    label={
+                      row.tracking?.deliveryLabel ??
+                      (row.sent_provider === "gmail"
+                        ? "Submitted via Gmail API"
+                        : row.sent_provider === "resend"
+                          ? "Submitted via Resend API"
+                          : "Marked sent manually")
+                    }
+                    tone={
+                      row.tracking?.deliveryState === "bounced"
+                        ? "danger"
+                        : row.tracking?.deliveryState === "delivered_verified"
+                          ? "success"
+                          : "info"
+                    }
+                  />
+                  {row.tracking?.humanOpenCount ? (
+                    <StatusBadge label={`Opened (${row.tracking.humanOpenCount} likely human)`} tone="success" />
+                  ) : null}
+                  {row.tracking?.proxyOpenCount ? (
+                    <StatusBadge label={`Image proxy (${row.tracking.proxyOpenCount})`} tone="info" />
+                  ) : null}
+                  {row.tracking?.automatedOpenCount ? (
+                    <StatusBadge label={`Automated fetch (${row.tracking.automatedOpenCount})`} tone="neutral" />
+                  ) : null}
+                  {row.tracking?.clickCount ? (
+                    <StatusBadge label={`Clicked (${row.tracking.clickCount})`} tone="success" />
+                  ) : null}
+                  {row.tracking?.scannerClickCount ? (
+                    <StatusBadge label={`Link scan (${row.tracking.scannerClickCount})`} tone="neutral" />
+                  ) : null}
+                  {row.tracking?.repliedAt ? (
+                    <StatusBadge label="Replied" tone="success" />
+                  ) : null}
+                  {row.tracking?.unsubscribedAt ? (
+                    <StatusBadge label="Unsubscribed" tone="danger" />
+                  ) : null}
+                </div>
+                <p className="font-mono text-[10px] text-[var(--sa-muted)]">
+                  Provider: {row.tracking?.provider ?? row.sent_provider ?? "manual"}
+                  {row.tracking?.deliveryState === "submitted_gmail_api"
+                    ? " · delivery not confirmed by Gmail API"
+                    : ""}
+                  {row.tracking?.sentAt
+                    ? ` · sent ${new Date(row.tracking.sentAt).toLocaleString()}`
+                    : ""}
+                  {row.tracking?.gmailThreadId || row.gmail_thread_id
+                    ? ` · thread: ${row.tracking?.gmailThreadId ?? row.gmail_thread_id}`
+                    : ""}
+                  {row.tracking?.gmailMessageId || row.sent_message_id
+                    ? ` · msg: ${row.tracking?.gmailMessageId ?? row.sent_message_id}`
+                    : ""}
+                </p>
+                {row.tracking && (row.tracking.firstOpenedAt || row.tracking.firstClickedAt || row.tracking.bouncedAt) ? (
+                  <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--sa-ink-secondary)]">
+                    {row.tracking.firstOpenedAt ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Eye className="h-3 w-3" aria-hidden="true" />
+                        First open/proxy: {new Date(row.tracking.firstOpenedAt).toLocaleString()}
+                      </span>
+                    ) : null}
+                    {row.tracking.firstClickedAt ? (
+                      <span className="inline-flex items-center gap-1">
+                        <MousePointerClick className="h-3 w-3" aria-hidden="true" />
+                        First click: {new Date(row.tracking.firstClickedAt).toLocaleString()}
+                      </span>
+                    ) : null}
+                    {row.tracking.bouncedAt ? (
+                      <span className="text-rose-600 dark:text-rose-400">
+                        Bounced: {new Date(row.tracking.bouncedAt).toLocaleString()}
+                        {row.tracking.bounceReason ? ` (${row.tracking.bounceReason})` : ""}
+                      </span>
+                    ) : null}
+                  </p>
+                ) : null}
+                {row.tracking && row.tracking.events.length > 0 ? (
+                  <details className="pt-0.5">
+                    <summary className="cursor-pointer font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+                      View tracking timeline ({row.tracking.events.length} events)
+                    </summary>
+                    <ul className="mt-1.5 space-y-1 border-t border-[var(--sa-border)] pt-1.5 text-[10px]">
+                      {row.tracking.events.map((ev) => (
+                        <li key={ev.id} className="flex flex-wrap items-baseline justify-between gap-2">
+                          <span className={ev.automated ? "text-[var(--sa-muted)]" : "text-[var(--sa-ink-secondary)]"}>
+                            <strong>{ev.label}</strong>
+                            {ev.url ? ` — ${ev.url}` : ev.detail ? ` — ${ev.detail}` : ""}
+                          </span>
+                          <span className="font-mono text-[var(--sa-muted)]">
+                            {new Date(ev.occurredAt).toLocaleString()}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
+              </div>
             ) : null}
 
             <div className="flex flex-wrap items-center gap-2">

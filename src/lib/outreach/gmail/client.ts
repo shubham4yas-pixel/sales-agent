@@ -468,6 +468,7 @@ export function buildRawMimeMessage(input: {
   inReplyTo?: string | null;
   references?: string | null;
   unsubscribeUrl?: string | null;
+  trackingPixelUrl?: string | null;
 }): { raw: string; signatureAppended: boolean } {
   const from = formatFromHeader(input.from, input.fromDisplayName);
   const to = sanitizeHeaderValue(input.to);
@@ -496,7 +497,12 @@ export function buildRawMimeMessage(input: {
   }
   const finalPlain = plainParts.join("\n\n").replace(/\r?\n/g, "\r\n");
 
-  const useMultipart = Boolean(cleanHtmlSig || input.htmlBody?.trim());
+  const safePixelUrl =
+    input.trackingPixelUrl?.trim() && /^https?:\/\//i.test(input.trackingPixelUrl.trim())
+      ? sanitizeHeaderValue(input.trackingPixelUrl.trim())
+      : null;
+
+  const useMultipart = Boolean(cleanHtmlSig || input.htmlBody?.trim() || safePixelUrl);
 
   const headers: string[] = [
     `From: ${from}`,
@@ -544,6 +550,12 @@ export function buildRawMimeMessage(input: {
     htmlSegments.push(
       `<hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0 12px 0;">` +
         `<p style="font-size:12px;color:#6b7280;margin:0;">To opt out of future emails: <a href="${safeUrl}">${safeUrl}</a></p>`,
+    );
+  }
+  if (safePixelUrl) {
+    const escapedPixel = escapeHtml(safePixelUrl);
+    htmlSegments.push(
+      `<img src="${escapedPixel}" alt="" width="1" height="1" style="display:block;width:1px;height:1px;border:0;opacity:0;margin:0;padding:0;" />`,
     );
   }
   const finalHtml = `<!DOCTYPE html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#111827;">\n${htmlSegments.join("\n")}\n</body></html>`;
@@ -604,6 +616,7 @@ export async function sendGmailMessage(input: {
   inReplyTo?: string | null;
   references?: string | null;
   unsubscribeUrl?: string | null;
+  trackingPixelUrl?: string | null;
   fetchImpl?: typeof fetch;
 }): Promise<GmailSendResult> {
   const recipient = input.to.trim().toLowerCase();
@@ -632,6 +645,7 @@ export async function sendGmailMessage(input: {
       inReplyTo: input.inReplyTo,
       references: input.references,
       unsubscribeUrl: input.unsubscribeUrl,
+      trackingPixelUrl: input.trackingPixelUrl,
     });
   } catch (err) {
     return {

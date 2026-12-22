@@ -4,6 +4,7 @@ import type { Database } from "@/types/database";
 export interface ExecutionSchemaCapabilities {
   migration003Applied: boolean;
   migration004Applied: boolean;
+  migration005Applied: boolean;
   checkedAt: string;
 }
 
@@ -17,8 +18,9 @@ function isMissingRelationError(error: { code?: string; message?: string } | nul
 }
 
 /**
- * Checks whether docs/migrations/003_autonomous_execution_platform.sql and
- * docs/migrations/004_gmail_integration.sql have been applied on the independent
+ * Checks whether docs/migrations/003_autonomous_execution_platform.sql,
+ * docs/migrations/004_gmail_integration.sql, and optional
+ * docs/migrations/005_email_tracking.sql have been applied on the independent
  * SalesAgent Supabase project.
  * Note: `sales_gmail_connections` is service_role-only, so callers checking
  * migration004Applied for that table should pass the admin client when needed.
@@ -34,13 +36,14 @@ export async function detectExecutionSchemaCapabilities(
 
   try {
     const connClient = options?.adminSupabase ?? supabase;
-    const [plansRes, messagesRes, suppressionRes, gmailThreadsRes, gmailConnRes] =
+    const [plansRes, messagesRes, suppressionRes, gmailThreadsRes, gmailConnRes, trackingRes] =
       await Promise.all([
         supabase.from("sales_campaign_plans").select("id").limit(1),
         supabase.from("sales_outreach_messages").select("id").limit(1),
         supabase.from("sales_suppression_list").select("id").limit(1),
         supabase.from("sales_gmail_threads").select("id").limit(1),
         connClient.from("sales_gmail_connections").select("id").limit(1),
+        supabase.from("sales_email_tracking_events" as never).select("id").limit(1),
       ]);
 
     const migration003Applied =
@@ -59,9 +62,13 @@ export async function detectExecutionSchemaCapabilities(
       !gmailConnMissing &&
       (!gmailConnRes.error || gmailConnRes.error.code === "42501");
 
+    const migration005Applied =
+      !isMissingRelationError(trackingRes.error) && !trackingRes.error;
+
     const value: ExecutionSchemaCapabilities = {
       migration003Applied,
       migration004Applied: gmailThreadsOk && gmailConnExists,
+      migration005Applied,
       checkedAt: new Date(now).toISOString(),
     };
     cached = { value, expiresAt: now + CACHE_TTL_MS };
@@ -70,6 +77,7 @@ export async function detectExecutionSchemaCapabilities(
     const value: ExecutionSchemaCapabilities = {
       migration003Applied: false,
       migration004Applied: false,
+      migration005Applied: false,
       checkedAt: new Date(now).toISOString(),
     };
     cached = { value, expiresAt: now + 10_000 };

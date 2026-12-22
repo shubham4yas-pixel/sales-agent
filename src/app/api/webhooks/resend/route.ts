@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities";
 import { verifyResendWebhookSignature } from "@/lib/outreach/email-provider";
 import { suppressContact } from "@/lib/outreach/suppression";
+import { recordEmailTrackingEvent } from "@/lib/outreach/tracking";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { JsonValue } from "@/types/database";
 
@@ -72,6 +73,38 @@ export async function POST(request: NextRequest) {
       provider_event_id: request.headers.get("svix-id"),
       payload: event.data as unknown as JsonValue,
     });
+
+    if (
+      msg.draft_id &&
+      (mappedEvent === "delivered" ||
+        mappedEvent === "bounced" ||
+        mappedEvent === "opened" ||
+        mappedEvent === "clicked")
+    ) {
+      await recordEmailTrackingEvent(supabase, {
+        businessId: msg.business_id,
+        campaignId: msg.campaign_id,
+        prospectId: msg.prospect_id,
+        draftId: msg.draft_id,
+        trackingId: `resend-${emailId}`,
+        eventType: mappedEvent === "opened" ? "opened_proxy" : mappedEvent,
+        clientCategory: "standard_client",
+        isAutomated: false,
+        isProxy: mappedEvent === "opened",
+        label: `Resend (${mappedEvent})`,
+        explanation:
+          mappedEvent === "delivered"
+            ? "SMTP delivery confirmed via Resend webhook."
+            : mappedEvent === "bounced"
+              ? "Bounce reported by Resend webhook."
+              : mappedEvent === "opened"
+                ? "Open reported by Resend webhook (proxy/MPP caveats still apply)."
+                : "Click reported by Resend webhook.",
+        provider: "resend",
+        providerEventId: request.headers.get("svix-id") ?? `${emailId}-${mappedEvent}`,
+        respectOptOut: mappedEvent === "opened" || mappedEvent === "clicked",
+      });
+    }
   }
 
   if (mappedEvent === "delivered") {

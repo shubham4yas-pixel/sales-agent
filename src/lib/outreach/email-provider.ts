@@ -7,6 +7,7 @@ export interface SendEmailInput {
   to: string;
   subject: string;
   text: string;
+  html?: string | null;
   idempotencyKey: string;
   unsubscribeUrl?: string | null;
   replyTo?: string | null;
@@ -78,6 +79,7 @@ export async function sendEmailViaResend(input: SendEmailInput): Promise<SendEma
           reply_to: input.replyTo ?? config.replyTo ?? undefined,
           subject: input.subject.slice(0, 200),
           text: bodyText,
+          html: input.html || undefined,
           headers: Object.keys(headers).length > 0 ? headers : undefined,
           tags: input.tags?.slice(0, 6),
         }),

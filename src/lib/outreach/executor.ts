@@ -1,11 +1,13 @@
+import crypto from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSalesAgentResendConfig } from "@/lib/config/env";
 import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities";
 import type { Database, JsonValue } from "@/types/database";
 import { sendEmailViaResend } from "./email-provider";
-import { getGmailSendAsSignature, sendGmailMessage } from "./gmail/client";
+import { escapeHtml, getGmailSendAsSignature, sendGmailMessage } from "./gmail/client";
 import { getSafeGmailConnectionStatus, getValidGmailAccessToken } from "./gmail/store";
 import { isContactSuppressed } from "./suppression";
+import { buildTrackedHtmlEmailBody } from "./tracking";
 import { buildUnsubscribeUrl } from "./unsubscribe";
 import { evaluateWhatsAppSendCompliance } from "./whatsapp";
 
@@ -188,6 +190,11 @@ export async function dispatchApprovedDraft(input: {
   let rfcMessageId: string | null = null;
   let senderEmail: string | null = null;
   let signatureAppended = false;
+  let trackingId: string | null = null;
+  let trackingEnabled = false;
+  let linksTrackedCount = 0;
+  let deliveryConfirmation: "api_accepted_not_delivered" | "provider_accepted" | "manual_logged" =
+    "manual_logged";
   let deliveryStatus: "sent" | "manual_sent" = "manual_sent";
   let providerName: "gmail" | "resend" | "linkedin_manual" | "manual" =
     draft.channel === "linkedin" ? "linkedin_manual" : "manual";
@@ -224,6 +231,22 @@ export async function dispatchApprovedDraft(input: {
       prospectId: input.prospectId,
       email: targetEmail,
     });
+
+    trackingId = crypto.randomUUID();
+    const sentAtUnix = Math.floor(Date.parse(nowIso) / 1000);
+    const tracked = buildTrackedHtmlEmailBody({
+      plainBody: draft.body,
+      context: {
+        trackingId,
+        businessId: input.businessId,
+        campaignId: input.campaignId,
+        prospectId: input.prospectId,
+        draftId: draft.id,
+        sentAtUnix,
+      },
+    });
+    trackingEnabled = tracked.trackingEnabled;
+    linksTrackedCount = tracked.linksTracked;
 
     const subject = draft.subject || `Quick note for ${prospect.business_name}`;
 
@@ -287,6 +310,7 @@ export async function dispatchApprovedDraft(input: {
         to: targetEmail,
         subject,
         text: draft.body,
+        htmlBody: tracked.trackingEnabled ? tracked.htmlBody : null,
         plainSignature,
         htmlSignature,
         replyTo: tokenRes.gmailAddress,
@@ -294,6 +318,7 @@ export async function dispatchApprovedDraft(input: {
         inReplyTo: priorRfcMessageId,
         references: priorRfcMessageId,
         unsubscribeUrl,
+        trackingPixelUrl: tracked.pixelUrl,
       });
 
       if (!sendRes.ok) {
@@ -310,14 +335,35 @@ export async function dispatchApprovedDraft(input: {
       rfcMessageId = sendRes.rfcMessageId;
       senderEmail = tokenRes.gmailAddress;
       signatureAppended = sendRes.signatureAppended;
+      deliveryConfirmation = "api_accepted_not_delivered";
       deliveryStatus = "sent";
       providerName = "gmail";
     } else {
+      const resendHtmlParts: string[] = [];
+      if (tracked.trackingEnabled) {
+        resendHtmlParts.push(tracked.htmlBody);
+        if (unsubscribeUrl) {
+          const safeUnsub = escapeHtml(unsubscribeUrl);
+          resendHtmlParts.push(
+            `<hr style="border:none;border-top:1px solid #e5e7eb;margin:20px 0 12px 0;">` +
+              `<p style="font-size:12px;color:#6b7280;margin:0;">To opt out of future emails: <a href="${safeUnsub}">${safeUnsub}</a></p>`,
+          );
+        }
+        if (tracked.pixelUrl) {
+          resendHtmlParts.push(
+            `<img src="${escapeHtml(tracked.pixelUrl)}" alt="" width="1" height="1" style="display:block;width:1px;height:1px;border:0;opacity:0;margin:0;padding:0;" />`,
+          );
+        }
+      }
       const sender = input.emailSenderFn ?? sendEmailViaResend;
       const sendResult = await sender({
         to: targetEmail,
         subject,
         text: draft.body,
+        html:
+          resendHtmlParts.length > 0
+            ? `<!DOCTYPE html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#111827;">\n${resendHtmlParts.join("\n")}\n</body></html>`
+            : null,
         idempotencyKey,
         unsubscribeUrl,
         tags: [
@@ -335,6 +381,7 @@ export async function dispatchApprovedDraft(input: {
         };
       }
       providerMessageId = sendResult.messageId;
+      deliveryConfirmation = "provider_accepted";
       deliveryStatus = "sent";
       providerName = "resend";
     }
@@ -462,17 +509,21 @@ export async function dispatchApprovedDraft(input: {
     summary:
       deliveryStatus === "sent"
         ? providerName === "gmail"
-          ? `Email sent via Gmail (${senderEmail}) to ${targetEmail} (msg: ${providerMessageId}, thread: ${gmailThreadId}).`
-          : `Email sent via Resend to ${targetEmail} (message ID: ${providerMessageId}).`
+          ? `Submitted via Gmail API (${senderEmail}) to ${targetEmail} (delivery not confirmed; msg: ${providerMessageId}, thread: ${gmailThreadId}${trackingEnabled ? `, tracking enabled` : ""}).`
+          : `Submitted via Resend to ${targetEmail} (awaiting delivery webhook; message ID: ${providerMessageId}).`
         : `Manual ${draft.channel} outreach confirmed sent.`,
     metadata: {
       delivery_status: deliveryStatus,
+      delivery_confirmation: deliveryConfirmation,
       provider: providerName,
       provider_message_id: providerMessageId,
       gmail_thread_id: gmailThreadId,
       rfc_message_id: rfcMessageId,
       sender_email: senderEmail,
       signature_applied: signatureAppended,
+      tracking_id: trackingId,
+      tracking_enabled: trackingEnabled,
+      links_tracked_count: linksTrackedCount,
       recipient: targetEmail,
       idempotency_key: idempotencyKey,
     } as unknown as JsonValue,
@@ -510,7 +561,9 @@ export async function dispatchApprovedDraft(input: {
     gmailThreadId,
     message:
       deliveryStatus === "sent"
-        ? `Email sent via ${providerName === "gmail" ? `Gmail (${senderEmail})` : "Resend"} to ${targetEmail}.${gmailThreadId ? ` Thread: ${gmailThreadId}.` : ""} Follow-up scheduled in ${followUpDays} days.${threadRecordWarning ? ` ${threadRecordWarning}` : ""}`
+        ? providerName === "gmail"
+          ? `Submitted via Gmail API (${senderEmail}) to ${targetEmail} (delivery not confirmed by Gmail).${gmailThreadId ? ` Thread: ${gmailThreadId}.` : ""}${trackingEnabled ? " Native open/click tracking enabled." : ""} Follow-up scheduled in ${followUpDays} days.${threadRecordWarning ? ` ${threadRecordWarning}` : ""}`
+          : `Submitted via Resend to ${targetEmail} (awaiting delivery confirmation webhook). Follow-up scheduled in ${followUpDays} days.`
         : `Marked as sent via ${draft.channel}. Follow-up scheduled in ${followUpDays} days.`,
   };
 }

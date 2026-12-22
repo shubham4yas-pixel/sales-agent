@@ -190,6 +190,11 @@ export function getSalesAgentUnsubscribeSecret(): string | null {
   return readOptionalEnv(process.env.SALES_AGENT_UNSUBSCRIBE_SECRET);
 }
 
+export function getSalesAgentTrackingSecret(): string | null {
+  assertServerOnly("getSalesAgentTrackingSecret");
+  return readOptionalEnv(process.env.SALES_AGENT_TRACKING_SECRET);
+}
+
 export function getSalesAgentCronSecret(): string | null {
   assertServerOnly("getSalesAgentCronSecret");
   return readOptionalEnv(process.env.CRON_SECRET);

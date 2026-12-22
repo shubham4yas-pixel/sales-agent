@@ -21,6 +21,7 @@ import {
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import type { EmailTrackingSummary, ProspectEmailTrackingRollup } from "@/lib/outreach/tracking-summary";
 import type {
   JsonValue,
   SalesActivityRecord,
@@ -45,6 +46,7 @@ function asStrings(value: JsonValue | undefined): string[] {
 function DraftEditor({
   draft,
   scope,
+  tracking,
   emailProviderConfigured,
   gmailConnected,
   gmailAddress,
@@ -53,6 +55,7 @@ function DraftEditor({
 }: {
   draft: SalesOutreachDraftRecord;
   scope: Scope;
+  tracking?: EmailTrackingSummary | null;
   emailProviderConfigured: boolean;
   gmailConnected: boolean;
   gmailAddress: string | null;
@@ -228,6 +231,57 @@ function DraftEditor({
           </button>
         ) : null}
       </div>
+      {tracking && tracking.deliveryState !== "not_sent" ? (
+        <div className="space-y-1.5 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/40 p-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusBadge
+              label={tracking.deliveryLabel}
+              tone={
+                tracking.deliveryState === "bounced"
+                  ? "danger"
+                  : tracking.deliveryState === "delivered_verified"
+                    ? "success"
+                    : "info"
+              }
+            />
+            {tracking.humanOpenCount > 0 ? (
+              <StatusBadge label={`Opened (${tracking.humanOpenCount} likely human)`} tone="success" />
+            ) : null}
+            {tracking.proxyOpenCount > 0 ? (
+              <StatusBadge label={`Image proxy (${tracking.proxyOpenCount})`} tone="info" />
+            ) : null}
+            {tracking.automatedOpenCount > 0 ? (
+              <StatusBadge label={`Automated fetch (${tracking.automatedOpenCount})`} tone="neutral" />
+            ) : null}
+            {tracking.clickCount > 0 ? (
+              <StatusBadge label={`Clicked (${tracking.clickCount})`} tone="success" />
+            ) : null}
+            {tracking.repliedAt ? <StatusBadge label="Replied" tone="success" /> : null}
+          </div>
+          {tracking.deliveryNote ? (
+            <p className="text-[10px] text-[var(--sa-muted)]">{tracking.deliveryNote}</p>
+          ) : null}
+          {tracking.gmailThreadId ? (
+            <p className="font-mono text-[10px] text-[var(--sa-muted)]">
+              Gmail thread: {tracking.gmailThreadId}
+              {tracking.gmailMessageId ? ` · msg: ${tracking.gmailMessageId}` : ""}
+            </p>
+          ) : null}
+          {tracking.events.length > 0 ? (
+            <ul className="space-y-0.5 border-t border-[var(--sa-border)] pt-1.5 text-[10px]">
+              {tracking.events.slice(0, 6).map((ev) => (
+                <li key={ev.id} className="flex flex-wrap justify-between gap-2">
+                  <span className={ev.automated ? "text-[var(--sa-muted)]" : "text-[var(--sa-ink-secondary)]"}>
+                    <strong>{ev.label}</strong>
+                    {ev.url ? ` — ${ev.url}` : ""}
+                  </span>
+                  <span className="font-mono text-[var(--sa-muted)]">{new Date(ev.occurredAt).toLocaleString()}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
       {message ? (
         <p role="status" className="text-xs text-[var(--sa-muted)]">
           {message}
@@ -246,6 +300,8 @@ export function ProspectResearchClient({
   drafts,
   activities,
   followups,
+  trackingByDraft,
+  trackingRollup,
   emailProviderConfigured,
   gmailConnected,
   gmailAddress,
@@ -259,6 +315,8 @@ export function ProspectResearchClient({
   drafts: SalesOutreachDraftRecord[];
   activities: SalesActivityRecord[];
   followups: SalesFollowupRecord[];
+  trackingByDraft?: Record<string, EmailTrackingSummary>;
+  trackingRollup?: ProspectEmailTrackingRollup;
   emailProviderConfigured: boolean;
   gmailConnected: boolean;
   gmailAddress: string | null;
@@ -529,6 +587,7 @@ export function ProspectResearchClient({
                 key={draft.id}
                 draft={draft}
                 scope={scope}
+                tracking={trackingByDraft?.[draft.id] ?? null}
                 emailProviderConfigured={emailProviderConfigured}
                 gmailConnected={gmailConnected}
                 gmailAddress={gmailAddress}
@@ -538,6 +597,55 @@ export function ProspectResearchClient({
             ))}
           </div>
         </div>
+      ) : null}
+
+      {/* Email Tracking & Delivery Summary */}
+      {trackingRollup && trackingRollup.sentCount > 0 ? (
+        <Card className="space-y-3 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--sa-ink)]">Email Tracking &amp; Delivery</h2>
+            {trackingRollup.lastEventAt ? (
+              <span className="font-mono text-[10px] text-[var(--sa-muted)]">
+                Last event: {new Date(trackingRollup.lastEventAt).toLocaleString()}
+              </span>
+            ) : null}
+          </div>
+          <div className="grid gap-2 sm:grid-cols-4 lg:grid-cols-7 text-xs">
+            <div className="rounded-lg border border-[var(--sa-border)] p-2.5">
+              <p className="text-[10px] text-[var(--sa-muted)]">Submitted</p>
+              <p className="font-semibold text-[var(--sa-ink)]">{trackingRollup.sentCount}</p>
+            </div>
+            <div className="rounded-lg border border-[var(--sa-border)] p-2.5">
+              <p className="text-[10px] text-[var(--sa-muted)]">Delivered (verified)</p>
+              <p className="font-semibold text-[var(--sa-ink)]">{trackingRollup.deliveredVerifiedCount}</p>
+            </div>
+            <div className="rounded-lg border border-[var(--sa-border)] p-2.5">
+              <p className="text-[10px] text-[var(--sa-muted)]">Opens (likely human)</p>
+              <p className="font-semibold text-emerald-700 dark:text-emerald-400">{trackingRollup.humanOpenCount}</p>
+            </div>
+            <div className="rounded-lg border border-[var(--sa-border)] p-2.5">
+              <p className="text-[10px] text-[var(--sa-muted)]">Image proxy loads</p>
+              <p className="font-semibold text-[var(--sa-ink)]">{trackingRollup.proxyOpenCount}</p>
+            </div>
+            <div className="rounded-lg border border-[var(--sa-border)] p-2.5">
+              <p className="text-[10px] text-[var(--sa-muted)]">Automated / MPP</p>
+              <p className="font-semibold text-[var(--sa-muted)]">{trackingRollup.automatedOpenCount}</p>
+            </div>
+            <div className="rounded-lg border border-[var(--sa-border)] p-2.5">
+              <p className="text-[10px] text-[var(--sa-muted)]">Clicks</p>
+              <p className="font-semibold text-emerald-700 dark:text-emerald-400">{trackingRollup.clickCount}</p>
+            </div>
+            <div className="rounded-lg border border-[var(--sa-border)] p-2.5">
+              <p className="text-[10px] text-[var(--sa-muted)]">Bounces</p>
+              <p className="font-semibold text-rose-600 dark:text-rose-400">{trackingRollup.bouncedCount}</p>
+            </div>
+          </div>
+          <p className="text-[11px] text-[var(--sa-muted)]">
+            Gmail API acceptance confirms submission only — not inbox delivery. Opens fetched via Apple Mail Privacy
+            Protection, security scanners, or image proxies are separated from likely-human opens and should not be
+            treated as guaranteed proof of reading.
+          </p>
+        </Card>
       ) : null}
 
       {/* History & Follow-ups */}

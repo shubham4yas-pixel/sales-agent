@@ -4,6 +4,7 @@ import { detectExecutionSchemaCapabilities } from "@/lib/db/schema-capabilities"
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { Database, JsonValue, SalesGmailThreadRecord } from "@/types/database";
 import { suppressContact } from "../suppression";
+import { detectGmailBounceDsn, recordEmailTrackingEvent } from "../tracking";
 import {
   extractEmailAddress,
   extractPlainTextFromGmailPayload,
@@ -272,9 +273,92 @@ export async function syncGmailRepliesForBusiness(input: {
 
   let repliesMatched = 0;
   let suppressedCount = 0;
+  let bouncesDetected = 0;
 
   for (const msg of candidateMessages) {
     if (seenMessageIds.has(msg.id)) continue;
+
+    // 0. Check deterministically for Delivery Status Notification (DSN) bounces BEFORE reply matching
+    const bounce = detectGmailBounceDsn(msg);
+    if (bounce.isBounce) {
+      const bounceThread =
+        outboundThreads.find((t) => t.gmail_thread_id === msg.threadId) ??
+        (bounce.failedRecipient
+          ? outboundThreads.find(
+              (t) => t.recipient_email.toLowerCase() === bounce.failedRecipient,
+            )
+          : undefined);
+      if (bounceThread) {
+        seenMessageIds.add(msg.id);
+        const bouncedAt = msg.internalDate
+          ? new Date(Number(msg.internalDate)).toISOString()
+          : new Date().toISOString();
+
+        const { error: bounceInsertErr } = await db.from("sales_gmail_threads").insert({
+          business_id: input.businessId,
+          campaign_id: bounceThread.campaign_id,
+          prospect_id: bounceThread.prospect_id,
+          draft_id: bounceThread.draft_id,
+          direction: "inbound",
+          gmail_message_id: msg.id,
+          gmail_thread_id: msg.threadId,
+          rfc_message_id: getGmailHeader(msg, "Message-ID"),
+          sender_email: extractEmailAddress(getGmailHeader(msg, "From")) ?? "mailer-daemon",
+          recipient_email: gmailAddress,
+          subject: getGmailHeader(msg, "Subject") ?? bounceThread.subject,
+          status: "bounced",
+          sent_at: bouncedAt,
+          replied_at: bouncedAt,
+          created_by: input.actorUserId ?? null,
+        });
+        if (bounceInsertErr?.code === "23505") continue;
+
+        await db
+          .from("sales_gmail_threads")
+          .update({ status: "bounced", replied_at: bouncedAt })
+          .eq("id", bounceThread.id)
+          .eq("business_id", input.businessId);
+
+        if (bounceThread.draft_id) {
+          await recordEmailTrackingEvent(db, {
+            businessId: input.businessId,
+            campaignId: bounceThread.campaign_id,
+            prospectId: bounceThread.prospect_id,
+            draftId: bounceThread.draft_id,
+            trackingId: `gmail-${bounceThread.gmail_message_id}`,
+            eventType: "bounced",
+            clientCategory: "security_scanner",
+            isAutomated: true,
+            isProxy: false,
+            label: "Gmail DSN Bounce",
+            explanation: bounce.reason,
+            gmailMessageId: bounceThread.gmail_message_id,
+            gmailThreadId: bounceThread.gmail_thread_id,
+            provider: "gmail",
+            providerEventId: msg.id,
+            occurredAt: bouncedAt,
+            respectOptOut: false,
+          });
+        }
+
+        await suppressContact(db, {
+          businessId: input.businessId,
+          campaignId: bounceThread.campaign_id,
+          prospectId: bounceThread.prospect_id,
+          email: bounce.failedRecipient ?? bounceThread.recipient_email,
+          reason: "bounced",
+          source: "gmail_bounce_dsn",
+          notes: bounce.reason,
+          actorUserId: input.actorUserId ?? null,
+        });
+        bouncesDetected++;
+        suppressedCount++;
+        continue;
+      }
+      // Unmatched DSN bounce (not one of our tracked outbound messages) — skip!
+      continue;
+    }
+
     const match = matchInboundMessageToThread(msg, gmailAddress, outboundThreads);
     if (!match) continue;
 
@@ -465,8 +549,8 @@ export async function syncGmailRepliesForBusiness(input: {
     suppressedCount,
     latestHistoryId,
     message:
-      repliesMatched > 0
-        ? `Synced ${repliesMatched} new reply/replies (${suppressedCount} suppressed) via ${mode === "history_incremental" ? "Gmail History API" : "tracked thread fallback"}.`
-        : `Checked ${candidateMessages.length} message(s); no new campaign replies found.`,
+      repliesMatched > 0 || bouncesDetected > 0
+        ? `Synced ${repliesMatched} new reply/replies and ${bouncesDetected} bounce(s) (${suppressedCount} suppressed) via ${mode === "history_incremental" ? "Gmail History API" : "tracked thread fallback"}.`
+        : `Checked ${candidateMessages.length} message(s); no new campaign replies or bounces found.`,
   };
 }
