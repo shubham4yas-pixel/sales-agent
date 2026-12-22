@@ -1,6 +1,7 @@
 import {
   Building2,
   ClipboardCheck,
+  Kanban,
   MessageSquareReply,
   SearchCheck,
   Send,
@@ -21,6 +22,11 @@ export const APP_NAV_ITEMS: AppNavItem[] = [
     label: "Command Centre",
     href: "/dashboard",
     icon: Sparkles,
+  },
+  {
+    label: "Sales Pipeline",
+    href: "/pipeline",
+    icon: Kanban,
   },
   {
     label: "Approval & Outreach",

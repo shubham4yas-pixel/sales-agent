@@ -133,6 +133,12 @@ export function CampaignDetailClient({
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>All Campaigns</span>
             </Link>
+            <Link
+              href={`/pipeline?campaign=${encodeURIComponent(campaign.id)}`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
+            >
+              <span>Open Sales Pipeline ({campaign.prospects_created})</span>
+            </Link>
             {!isActiveCampaign ? (
               <button
                 type="button"

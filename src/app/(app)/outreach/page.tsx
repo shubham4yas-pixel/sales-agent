@@ -46,7 +46,7 @@ async function OutreachContent() {
       .eq("business_id", businessId)
       .eq("campaign_id", campaignId)
       .order("created_at", { ascending: false })
-      .limit(200),
+      .limit(300),
     supabase
       .from("sales_prospects")
       .select("*")

@@ -529,13 +529,21 @@ export function CampaignsClient({
                     <span>{isActive ? "Active Context" : "Set Active"}</span>
                   </button>
 
-                  <Link
-                    href={`/campaigns/${campaign.id}`}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
-                  >
-                    <span>Open Campaign</span>
-                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Link>
+                  <div className="flex items-center gap-3">
+                    <Link
+                      href={`/pipeline?campaign=${encodeURIComponent(campaign.id)}`}
+                      className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
+                    >
+                      <span>Pipeline ({campaign.prospects_created})</span>
+                    </Link>
+                    <Link
+                      href={`/campaigns/${campaign.id}`}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      <span>Open Campaign</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
                 </div>
               </Card>
             );

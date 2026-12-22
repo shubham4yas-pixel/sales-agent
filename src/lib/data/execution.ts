@@ -308,7 +308,7 @@ export async function getCampaignExecutionSnapshot(
       estimatedAiCostUsd: Number((researchCost + draftCost + discoveryCost).toFixed(4)),
       conversionRatePct,
     },
-    topProspects: activeProspects.slice(0, 80).map((p) => {
+    topProspects: activeProspects.slice(0, 200).map((p) => {
       const pDms = (dmsByProspect.get(p.id) ?? []).sort(
         (a, b) => Number(b.is_primary) - Number(a.is_primary),
       );
