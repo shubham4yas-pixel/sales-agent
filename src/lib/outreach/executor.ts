@@ -52,6 +52,8 @@ export async function dispatchApprovedDraft(input: {
   mode: "send_email" | "confirm_manual_sent";
   emailProvider?: SelectedEmailProvider;
   recipientEmailOverride?: string | null;
+  cc?: string[];
+  bcc?: string[];
   followUpDays?: number;
   emailSenderFn?: typeof sendEmailViaResend;
   gmailSenderFn?: typeof sendGmailMessage;
@@ -308,6 +310,8 @@ export async function dispatchApprovedDraft(input: {
         from: tokenRes.gmailAddress,
         fromDisplayName,
         to: targetEmail,
+        cc: input.cc,
+        bcc: input.bcc,
         subject,
         text: draft.body,
         htmlBody: tracked.trackingEnabled ? tracked.htmlBody : null,
@@ -358,6 +362,8 @@ export async function dispatchApprovedDraft(input: {
       const sender = input.emailSenderFn ?? sendEmailViaResend;
       const sendResult = await sender({
         to: targetEmail,
+        cc: input.cc,
+        bcc: input.bcc,
         subject,
         text: draft.body,
         html:
@@ -525,6 +531,8 @@ export async function dispatchApprovedDraft(input: {
       tracking_enabled: trackingEnabled,
       links_tracked_count: linksTrackedCount,
       recipient: targetEmail,
+      cc: input.cc && input.cc.length > 0 ? input.cc : null,
+      bcc: input.bcc && input.bcc.length > 0 ? input.bcc : null,
       idempotency_key: idempotencyKey,
     } as unknown as JsonValue,
     created_by: input.actorUserId,

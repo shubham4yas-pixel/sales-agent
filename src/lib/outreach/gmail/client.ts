@@ -459,6 +459,8 @@ export function buildRawMimeMessage(input: {
   from: string;
   fromDisplayName?: string | null;
   to: string;
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   body: string;
   htmlBody?: string | null;
@@ -507,9 +509,21 @@ export function buildRawMimeMessage(input: {
   const headers: string[] = [
     `From: ${from}`,
     `To: ${to}`,
-    `Subject: ${encodeMimeHeaderWord(input.subject)}`,
-    `MIME-Version: 1.0`,
   ];
+  const safeCc = (input.cc ?? [])
+    .map((addr) => sanitizeHeaderValue(addr).toLowerCase())
+    .filter((addr) => EMAIL_PATTERN.test(addr));
+  if (safeCc.length > 0) {
+    headers.push(`Cc: ${Array.from(new Set(safeCc)).join(", ")}`);
+  }
+  const safeBcc = (input.bcc ?? [])
+    .map((addr) => sanitizeHeaderValue(addr).toLowerCase())
+    .filter((addr) => EMAIL_PATTERN.test(addr));
+  if (safeBcc.length > 0) {
+    headers.push(`Bcc: ${Array.from(new Set(safeBcc)).join(", ")}`);
+  }
+  headers.push(`Subject: ${encodeMimeHeaderWord(input.subject)}`);
+  headers.push(`MIME-Version: 1.0`);
 
   if (input.replyTo && EMAIL_PATTERN.test(input.replyTo.trim())) {
     headers.push(`Reply-To: ${sanitizeHeaderValue(input.replyTo)}`);
@@ -606,6 +620,8 @@ export async function sendGmailMessage(input: {
   from: string;
   fromDisplayName?: string | null;
   to: string;
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   text: string;
   htmlBody?: string | null;
@@ -636,6 +652,8 @@ export async function sendGmailMessage(input: {
       from: input.from,
       fromDisplayName: input.fromDisplayName,
       to: recipient,
+      cc: input.cc,
+      bcc: input.bcc,
       subject: input.subject,
       body: input.text,
       htmlBody: input.htmlBody,

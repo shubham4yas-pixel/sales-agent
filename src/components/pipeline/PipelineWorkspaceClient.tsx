@@ -962,18 +962,27 @@ export function PipelineWorkspaceClient({
                       </td>
 
                       <td className="px-3 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setExpandedId(isExpanded ? null : p.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--sa-border)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--sa-ink-secondary)] hover:bg-[var(--sa-surface-subtle)]"
-                        >
-                          {isExpanded ? (
-                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                          <span>{isExpanded ? "Hide" : "Inspect"}</span>
-                        </button>
+                        <div className="flex flex-col items-end gap-1.5">
+                          <Link
+                            href={`/outreach?campaign=${encodeURIComponent(data.campaign.id)}&prospect=${encodeURIComponent(p.id)}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                          >
+                            <Send className="h-3 w-3" aria-hidden="true" />
+                            <span>Edit &amp; Send</span>
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(isExpanded ? null : p.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--sa-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--sa-ink-secondary)] hover:bg-[var(--sa-surface-subtle)]"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>{isExpanded ? "Hide" : "Inspect"}</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                     {isExpanded ? (

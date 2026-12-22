@@ -5,6 +5,8 @@ const RESEND_SEND_URL = "https://api.resend.com/emails";
 
 export interface SendEmailInput {
   to: string;
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   text: string;
   html?: string | null;
@@ -76,6 +78,8 @@ export async function sendEmailViaResend(input: SendEmailInput): Promise<SendEma
         body: JSON.stringify({
           from: config.from,
           to: [recipient],
+          cc: input.cc && input.cc.length > 0 ? input.cc : undefined,
+          bcc: input.bcc && input.bcc.length > 0 ? input.bcc : undefined,
           reply_to: input.replyTo ?? config.replyTo ?? undefined,
           subject: input.subject.slice(0, 200),
           text: bodyText,

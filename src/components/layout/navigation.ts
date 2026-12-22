@@ -19,9 +19,9 @@ export interface AppNavItem {
 
 export const APP_NAV_ITEMS: AppNavItem[] = [
   {
-    label: "Command Centre",
-    href: "/dashboard",
-    icon: Sparkles,
+    label: "Outreach Workspace",
+    href: "/outreach",
+    icon: Send,
   },
   {
     label: "Sales Pipeline",
@@ -29,9 +29,9 @@ export const APP_NAV_ITEMS: AppNavItem[] = [
     icon: Kanban,
   },
   {
-    label: "Approval & Outreach",
-    href: "/outreach",
-    icon: Send,
+    label: "Command Centre",
+    href: "/dashboard",
+    icon: Sparkles,
   },
   {
     label: "Replies & Follow-ups",

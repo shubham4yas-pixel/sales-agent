@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, useTransition } from "react";
+import { useCallback, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -76,9 +76,11 @@ export function CommandCentreClient({
   const [isRunningLoop, setIsRunningLoop] = useState(false);
   const [isPending, startTransition] = useTransition();
 
-  useEffect(() => {
+  const [prevInitialSnapshot, setPrevInitialSnapshot] = useState(initialSnapshot);
+  if (initialSnapshot !== prevInitialSnapshot) {
+    setPrevInitialSnapshot(initialSnapshot);
     setSnapshot(initialSnapshot);
-  }, [initialSnapshot]);
+  }
 
   const refreshSnapshot = useCallback(async (campaignId: string) => {
     if (!businessId) return null;

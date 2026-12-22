@@ -5,19 +5,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
-  ClipboardCopy,
   ExternalLink,
-  Mail,
   Send,
   ShieldAlert,
   Sparkles,
   UserCheck,
 } from "lucide-react";
+import { markProspectContactedAction } from "@/app/actions/outreach";
 import {
-  approveDraftAction,
   prepareDraftsAction,
   researchProspectAction,
 } from "@/app/actions/research";
+import { EmailComposer } from "@/components/outreach/EmailComposer";
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -43,252 +42,12 @@ function asStrings(value: JsonValue | undefined): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
-function DraftEditor({
-  draft,
-  scope,
-  tracking,
-  emailProviderConfigured,
-  gmailConnected,
-  gmailAddress,
-  defaultEmailProvider,
-  primaryEmail,
-}: {
-  draft: SalesOutreachDraftRecord;
-  scope: Scope;
-  tracking?: EmailTrackingSummary | null;
-  emailProviderConfigured: boolean;
-  gmailConnected: boolean;
-  gmailAddress: string | null;
-  defaultEmailProvider: "gmail" | "resend";
-  primaryEmail: string | null;
-}) {
-  const router = useRouter();
-  const [subject, setSubject] = useState(draft.subject ?? "");
-  const [body, setBody] = useState(draft.body);
-  const [emailProvider, setEmailProvider] = useState<"gmail" | "resend">(defaultEmailProvider);
-  const [approved, setApproved] = useState(draft.status === "approved" || draft.status === "copied");
-  const [message, setMessage] = useState("");
-  const [pending, startTransition] = useTransition();
-
-  const label =
-    draft.channel === "linkedin"
-      ? draft.approach === "follow_up"
-        ? "LinkedIn follow-up"
-        : `LinkedIn connection note (${body.length}/300)`
-      : draft.channel === "email"
-        ? draft.approach === "follow_up"
-          ? "Follow-up email"
-          : "Cold email"
-        : "Business enquiry";
-
-  async function dispatch(mode: "send_email" | "confirm_manual_sent") {
-    startTransition(async () => {
-      try {
-        const res = await fetch("/api/outreach/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...scope,
-            draftId: draft.id,
-            mode,
-            emailProvider,
-            recipientEmail: primaryEmail,
-          }),
-        });
-        const json = (await res.json()) as { ok: boolean; message?: string };
-        setMessage(json.message ?? (json.ok ? "Dispatched." : "Failed."));
-        if (json.ok) router.refresh();
-      } catch {
-        setMessage("Network error dispatching draft.");
-      }
-    });
-  }
-
-  const providerReady = emailProvider === "gmail" ? gmailConnected : emailProviderConfigured;
-
-  return (
-    <Card className="space-y-3 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-[var(--sa-ink)]">{label}</h3>
-        <StatusBadge
-          label={draft.status === "copied" ? "sent / logged" : draft.status}
-          tone={
-            draft.status === "copied"
-              ? "success"
-              : draft.status === "approved"
-                ? "info"
-                : draft.status === "rejected"
-                  ? "danger"
-                  : "warning"
-          }
-        />
-      </div>
-      {draft.subject !== null ? (
-        <label className="block text-xs text-[var(--sa-muted)]">
-          Subject
-          <input
-            className="mt-1 w-full rounded-lg border border-[var(--sa-border)] bg-transparent p-2 text-xs text-[var(--sa-ink)]"
-            value={subject}
-            maxLength={200}
-            onChange={(e) => {
-              setSubject(e.target.value);
-              setApproved(false);
-            }}
-          />
-        </label>
-      ) : null}
-      <label className="block text-xs text-[var(--sa-muted)]">
-        Message
-        <textarea
-          className="mt-1 min-h-32 w-full rounded-lg border border-[var(--sa-border)] bg-transparent p-2 text-xs text-[var(--sa-ink)]"
-          value={body}
-          maxLength={6000}
-          onChange={(e) => {
-            setBody(e.target.value);
-            setApproved(false);
-          }}
-        />
-      </label>
-      {draft.verified_detail_referenced ? (
-        <p className="text-[11px] text-[var(--sa-muted)]">
-          Evidence cited: “{draft.verified_detail_referenced}”
-        </p>
-      ) : null}
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          disabled={pending || !body.trim()}
-          className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-          onClick={() =>
-            startTransition(async () => {
-              const result = await approveDraftAction({ ...scope, draftId: draft.id, subject, body });
-              setMessage(result.message);
-              if (result.ok) {
-                setApproved(true);
-                router.refresh();
-              }
-            })
-          }
-        >
-          <CheckCircle2 className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
-          Approve
-        </button>
-        <button
-          type="button"
-          disabled={!approved}
-          className="rounded-lg border border-[var(--sa-border)] px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText((subject ? `${subject}\n\n` : "") + body);
-              setMessage("Copied to clipboard.");
-            } catch {
-              setMessage("Clipboard unavailable.");
-            }
-          }}
-        >
-          <ClipboardCopy className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
-          Copy
-        </button>
-        {approved && draft.status !== "copied" && draft.channel === "email" && primaryEmail ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              value={emailProvider}
-              onChange={(e) => setEmailProvider(e.target.value as "gmail" | "resend")}
-              aria-label="Email sending provider"
-              className="rounded-lg border border-[var(--sa-border)] bg-[var(--sa-canvas)] px-2 py-1.5 text-xs text-[var(--sa-ink)]"
-            >
-              <option value="gmail">
-                Gmail {gmailConnected ? `(${gmailAddress})` : "(disconnected)"}
-              </option>
-              <option value="resend">
-                Resend {emailProviderConfigured ? "" : "(missing key)"}
-              </option>
-            </select>
-            <button
-              type="button"
-              disabled={pending || !providerReady}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-              onClick={() => dispatch("send_email")}
-            >
-              <Mail className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
-              {providerReady
-                ? `Send via ${emailProvider === "gmail" ? "Gmail" : "Resend"}`
-                : emailProvider === "gmail"
-                  ? "Connect Gmail"
-                  : "Resend missing"}
-            </button>
-          </div>
-        ) : null}
-        {approved ? (
-          <button
-            type="button"
-            disabled={pending}
-            className="rounded-lg border border-indigo-500/40 px-3 py-1.5 text-xs font-medium text-indigo-600 dark:text-indigo-400"
-            onClick={() => dispatch("confirm_manual_sent")}
-          >
-            <Send className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
-            Mark Sent
-          </button>
-        ) : null}
-      </div>
-      {tracking && tracking.deliveryState !== "not_sent" ? (
-        <div className="space-y-1.5 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface-subtle)]/40 p-2.5 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <StatusBadge
-              label={tracking.deliveryLabel}
-              tone={
-                tracking.deliveryState === "bounced"
-                  ? "danger"
-                  : tracking.deliveryState === "delivered_verified"
-                    ? "success"
-                    : "info"
-              }
-            />
-            {tracking.humanOpenCount > 0 ? (
-              <StatusBadge label={`Opened (${tracking.humanOpenCount} likely human)`} tone="success" />
-            ) : null}
-            {tracking.proxyOpenCount > 0 ? (
-              <StatusBadge label={`Image proxy (${tracking.proxyOpenCount})`} tone="info" />
-            ) : null}
-            {tracking.automatedOpenCount > 0 ? (
-              <StatusBadge label={`Automated fetch (${tracking.automatedOpenCount})`} tone="neutral" />
-            ) : null}
-            {tracking.clickCount > 0 ? (
-              <StatusBadge label={`Clicked (${tracking.clickCount})`} tone="success" />
-            ) : null}
-            {tracking.repliedAt ? <StatusBadge label="Replied" tone="success" /> : null}
-          </div>
-          {tracking.deliveryNote ? (
-            <p className="text-[10px] text-[var(--sa-muted)]">{tracking.deliveryNote}</p>
-          ) : null}
-          {tracking.gmailThreadId ? (
-            <p className="font-mono text-[10px] text-[var(--sa-muted)]">
-              Gmail thread: {tracking.gmailThreadId}
-              {tracking.gmailMessageId ? ` · msg: ${tracking.gmailMessageId}` : ""}
-            </p>
-          ) : null}
-          {tracking.events.length > 0 ? (
-            <ul className="space-y-0.5 border-t border-[var(--sa-border)] pt-1.5 text-[10px]">
-              {tracking.events.slice(0, 6).map((ev) => (
-                <li key={ev.id} className="flex flex-wrap justify-between gap-2">
-                  <span className={ev.automated ? "text-[var(--sa-muted)]" : "text-[var(--sa-ink-secondary)]"}>
-                    <strong>{ev.label}</strong>
-                    {ev.url ? ` — ${ev.url}` : ""}
-                  </span>
-                  <span className="font-mono text-[var(--sa-muted)]">{new Date(ev.occurredAt).toLocaleString()}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
-      {message ? (
-        <p role="status" className="text-xs text-[var(--sa-muted)]">
-          {message}
-        </p>
-      ) : null}
-    </Card>
-  );
+export interface DraftComposerMeta {
+  originalSubject: string | null;
+  originalBody: string | null;
+  recipientOverride: string | null;
+  cc: string[];
+  bcc: string[];
 }
 
 export function ProspectResearchClient({
@@ -302,6 +61,8 @@ export function ProspectResearchClient({
   followups,
   trackingByDraft,
   trackingRollup,
+  draftMetaById,
+  senderBusinessName = "ClientWeb",
   emailProviderConfigured,
   gmailConnected,
   gmailAddress,
@@ -317,6 +78,8 @@ export function ProspectResearchClient({
   followups: SalesFollowupRecord[];
   trackingByDraft?: Record<string, EmailTrackingSummary>;
   trackingRollup?: ProspectEmailTrackingRollup;
+  draftMetaById?: Record<string, DraftComposerMeta>;
+  senderBusinessName?: string;
   emailProviderConfigured: boolean;
   gmailConnected: boolean;
   gmailAddress: string | null;
@@ -349,9 +112,14 @@ export function ProspectResearchClient({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <Link href="/dashboard" className="text-indigo-600 hover:underline dark:text-indigo-400">
-          ← Back to Command Centre
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link href={`/outreach?campaign=${encodeURIComponent(scope.campaignId)}`} className="font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+            ← Outreach Workspace
+          </Link>
+          <Link href={`/pipeline?campaign=${encodeURIComponent(scope.campaignId)}`} className="text-[var(--sa-muted)] hover:text-[var(--sa-ink)]">
+            Sales Pipeline
+          </Link>
+        </div>
         {prospect.website_url ? (
           <a
             href={prospect.website_url}
@@ -376,14 +144,30 @@ export function ProspectResearchClient({
       />
 
       <div className="flex flex-wrap items-center gap-2.5">
+        <Link
+          href={`/outreach?campaign=${encodeURIComponent(scope.campaignId)}&prospect=${encodeURIComponent(scope.prospectId)}`}
+          className="sa-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white"
+        >
+          <Send className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Open in Quick-Send</span>
+        </Link>
+        <button
+          type="button"
+          disabled={pending || prospect.pipeline_stage === "contacted"}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--sa-border-strong)] bg-[var(--sa-surface)] px-3.5 py-2 text-xs font-medium text-[var(--sa-ink)] disabled:opacity-50"
+          onClick={() => run(() => markProspectContactedAction(scope))}
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Mark as Contacted</span>
+        </button>
         <button
           type="button"
           disabled={pending}
-          className="sa-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--sa-border)] bg-[var(--sa-surface)] px-3.5 py-2 text-xs font-medium text-[var(--sa-ink-secondary)] disabled:opacity-50"
           onClick={() => run(() => researchProspectAction(scope))}
         >
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{research ? "Re-run Multi-Page Research" : "Run Research & Scoring"}</span>
+          <span>{research ? "Re-run Research" : "Run Research & Scoring"}</span>
         </button>
         {research ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -577,24 +361,51 @@ export function ProspectResearchClient({
         </Card>
       ) : null}
 
-      {/* Outreach Drafts */}
+      {/* Inline Outreach Composers (placed right near the top for fast edit & send!) */}
       {drafts.length > 0 ? (
         <div className="space-y-3">
-          <h2 className="text-sm font-semibold text-[var(--sa-ink)]">Outreach Drafts ({drafts.length})</h2>
-          <div className="grid gap-3 lg:grid-cols-2">
-            {drafts.map((draft) => (
-              <DraftEditor
-                key={draft.id}
-                draft={draft}
-                scope={scope}
-                tracking={trackingByDraft?.[draft.id] ?? null}
-                emailProviderConfigured={emailProviderConfigured}
-                gmailConnected={gmailConnected}
-                gmailAddress={gmailAddress}
-                defaultEmailProvider={defaultEmailProvider}
-                primaryEmail={primaryEmail}
-              />
-            ))}
+          <h2 className="text-sm font-semibold text-[var(--sa-ink)]">
+            Edit &amp; Send Outreach ({drafts.length})
+          </h2>
+          <div className="grid gap-4">
+            {drafts.map((draft) => {
+              const meta = draftMetaById?.[draft.id];
+              return (
+                <EmailComposer
+                  key={`${draft.id}-${draft.status}-${draft.body.length}`}
+                  draft={{
+                    id: draft.id,
+                    businessId: scope.businessId,
+                    campaignId: scope.campaignId,
+                    prospectId: scope.prospectId,
+                    prospectName: prospect.business_name,
+                    channel: draft.channel,
+                    approach: draft.approach,
+                    subject: draft.subject,
+                    body: draft.body,
+                    status: draft.status,
+                    verifiedDetailReferenced: draft.verified_detail_referenced,
+                    recipientEmail: meta?.recipientOverride ?? primaryEmail,
+                    recipientEmailVerified: Boolean(
+                      primaryContact?.verification_status === "verified" &&
+                        primaryContact?.public_business_email,
+                    ),
+                    savedCc: meta?.cc ?? [],
+                    savedBcc: meta?.bcc ?? [],
+                    originalSubject: meta?.originalSubject ?? null,
+                    originalBody: meta?.originalBody ?? null,
+                    profileUrl: primaryContact?.public_profile_url ?? null,
+                    suppressed,
+                    tracking: trackingByDraft?.[draft.id] ?? null,
+                  }}
+                  gmailConnected={gmailConnected}
+                  gmailAddress={gmailAddress}
+                  resendConfigured={emailProviderConfigured}
+                  defaultEmailProvider={defaultEmailProvider}
+                  senderBusinessName={senderBusinessName}
+                />
+              );
+            })}
           </div>
         </div>
       ) : null}

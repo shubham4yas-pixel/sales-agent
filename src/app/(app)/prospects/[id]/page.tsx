@@ -83,6 +83,49 @@ export default async function ProspectResearchPage({
     gmailThreads,
   });
 
+  // Extract preserved original AI snapshots & latest saved To/CC/BCC overrides
+  const draftMetaById: Record<
+    string,
+    {
+      originalSubject: string | null;
+      originalBody: string | null;
+      recipientOverride: string | null;
+      cc: string[];
+      bcc: string[];
+    }
+  > = {};
+  const chronological = [...activities].sort(
+    (a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at),
+  );
+  for (const act of chronological) {
+    if (act.activity_type !== "draft_edited" || !act.draft_id) continue;
+    const m =
+      act.metadata && typeof act.metadata === "object" && !Array.isArray(act.metadata)
+        ? (act.metadata as Record<string, unknown>)
+        : {};
+    const cur = draftMetaById[act.draft_id] ?? {
+      originalSubject: null,
+      originalBody: null,
+      recipientOverride: null,
+      cc: [],
+      bcc: [],
+    };
+    if (!cur.originalBody && typeof m.original_body === "string") {
+      cur.originalBody = m.original_body;
+      cur.originalSubject = typeof m.original_subject === "string" ? m.original_subject : null;
+    }
+    if (typeof m.recipient_override === "string" && m.recipient_override.trim()) {
+      cur.recipientOverride = m.recipient_override.trim();
+    }
+    if (Array.isArray(m.cc)) {
+      cur.cc = m.cc.filter((x): x is string => typeof x === "string");
+    }
+    if (Array.isArray(m.bcc)) {
+      cur.bcc = m.bcc.filter((x): x is string => typeof x === "string");
+    }
+    draftMetaById[act.draft_id] = cur;
+  }
+
   const research = researchRes.data;
   const scoreRes = research
     ? await supabase
@@ -118,6 +161,8 @@ export default async function ProspectResearchPage({
       followups={followupsRes.data ?? []}
       trackingByDraft={trackingByDraft}
       trackingRollup={trackingRollup}
+      draftMetaById={draftMetaById}
+      senderBusinessName={context.activeBusiness.name}
       emailProviderConfigured={runtime.emailProviderConfigured}
       gmailConnected={gmailStatus.connected}
       gmailAddress={gmailStatus.gmailAddress}

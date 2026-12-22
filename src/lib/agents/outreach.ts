@@ -1,6 +1,10 @@
 import { callStructuredAI } from "@/lib/ai/provider";
 import { getIndustryPlaybook } from "@/lib/industries/taxonomy";
 import {
+  NO_SIGNATURE_PROMPT_RULE,
+  stripTrailingEmailSignOff,
+} from "@/lib/outreach/email-format";
+import {
   compactText,
   isSafeRecord,
   type DiscoveredDecisionMaker,
@@ -131,8 +135,8 @@ function buildIndustrySpecificFallbackDrafts(input: {
         : "";
 
   const coldBody = shortMode
-    ? `${greeting}\n\nWhile reviewing ${input.prospectName}, I saw "${detail}".\n\n${playbook.salesAngle}\n\n${input.senderBusiness} helps teams achieve two practical shifts: ${outcomeOne.toLowerCase()}, and ${outcomeTwo.toLowerCase()}.${privacyLine}\n\n${playbook.ctaExample}\n\nBest,\n${input.senderBusiness}`
-    : `${greeting}\n\nLooking through ${input.prospectName}'s website, I noticed: "${detail}"${secondFact ? ` — alongside "${compactText(secondFact.quote ?? secondFact.claim, 90)}"` : ""}.\n\nFor ${playbook.canonicalLabel.toLowerCase()} teams operating at that pace, one common friction point is ${challengeLine.charAt(0).toLowerCase() + challengeLine.slice(1)}. If those enquiries wait for manual replies during peak hours or after-hours, serious prospects often move on before a coordinator can respond.\n\n${input.senderBusiness} helps address that directly: ${outcomeOne.toLowerCase()}, while ${outcomeTwo.toLowerCase()}. Answers come strictly from your verified business details, and returning prospects keep their conversation context intact across follow-ups.${privacyLine}\n\n${playbook.ctaExample}\n\nBest,\n${input.senderBusiness}`;
+    ? `${greeting}\n\nWhile reviewing ${input.prospectName}, I saw "${detail}".\n\n${playbook.salesAngle}\n\n${input.senderBusiness} helps teams achieve two practical shifts: ${outcomeOne.toLowerCase()}, and ${outcomeTwo.toLowerCase()}.${privacyLine}\n\n${playbook.ctaExample}`
+    : `${greeting}\n\nLooking through ${input.prospectName}'s website, I noticed: "${detail}"${secondFact ? ` — alongside "${compactText(secondFact.quote ?? secondFact.claim, 90)}"` : ""}.\n\nFor ${playbook.canonicalLabel.toLowerCase()} teams operating at that pace, one common friction point is ${challengeLine.charAt(0).toLowerCase() + challengeLine.slice(1)}. If those enquiries wait for manual replies during peak hours or after-hours, serious prospects often move on before a coordinator can respond.\n\n${input.senderBusiness} helps address that directly: ${outcomeOne.toLowerCase()}, while ${outcomeTwo.toLowerCase()}. Answers come strictly from your verified business details, and returning prospects keep their conversation context intact across follow-ups.${privacyLine}\n\n${playbook.ctaExample}`;
 
   const common = {
     verifiedDetailReferenced: primaryFact.quote ?? primaryFact.claim,
@@ -180,7 +184,7 @@ function buildIndustrySpecificFallbackDrafts(input: {
       approach: "follow_up",
       messageType: "follow_up_1",
       subject: `Re: ${subject}`,
-      body: `${greeting}\n\nFollowing up briefly on my note regarding ${input.prospectName}. ${playbook.salesAngle}\n\nIf you are already satisfied with how your team handles repeat enquiries and follow-ups, no worries at all. Otherwise, I'd be happy to send over a short, ${playbook.canonicalLabel.toLowerCase()}-specific walkthrough — or reach out to whoever owns operations or customer enquiries.\n\nBest,\n${input.senderBusiness}`,
+      body: `${greeting}\n\nFollowing up briefly on my note regarding ${input.prospectName}. ${playbook.salesAngle}\n\nIf you are already satisfied with how your team handles repeat enquiries and follow-ups, no worries at all. Otherwise, I'd be happy to send over a short, ${playbook.canonicalLabel.toLowerCase()}-specific walkthrough — or reach out to whoever owns operations or customer enquiries.`,
     },
   ];
 }
@@ -236,10 +240,10 @@ export async function generatePersonalizedOutreach(input: {
     input.rewriteInstruction && /short|brief|concise|tighter/i.test(input.rewriteInstruction),
   );
   const emailLengthTarget = isShortRewrite
-    ? "75-115 words (respecting the operator's shorter-style instruction)"
+    ? "70-105 words (respecting the operator's shorter-style instruction)"
     : richResearchAvailable
-      ? "120-180 words (substantive, persuasive B2B sales email — NOT a short LinkedIn note)"
-      : "85-120 words (concise because limited research context was verified)";
+      ? "100-150 words (concise, persuasive, commercially sharp B2B email — do not pad if shorter is stronger)"
+      : "75-115 words (concise because limited research context was verified)";
 
   const verifiedCapabilities = Array.isArray(input.senderBusiness.verified_capabilities)
     ? input.senderBusiness.verified_capabilities.filter((c): c is string => typeof c === "string")
@@ -292,9 +296,11 @@ export async function generatePersonalizedOutreach(input: {
       "4. Problem/Opportunity framing: Frame workflow friction carefully as a plausible/potential opportunity (never pretend an unverified internal problem is a confirmed fact).\n" +
       "5. Value & Outcome: Translate ClientWeb's verified capabilities (business-specific responses, conversation memory, structured enquiry handling over WhatsApp Cloud API) into concrete operational outcomes (faster first response, reduced repetitive desk load, captured context for sales/counsellors/coordinators).\n" +
       "6. CTA: End with one natural, low-friction, industry-specific question (never generic 'let me know your thoughts').\n" +
-      "7. STRICT BANS: NO 'I hope this email finds you well', NO 'game-changer'/'revolutionize'/'synergy', NO LinkedIn-style connection pitches disguised as emails, NO unsupported ROI guarantees or fake % revenue claims, NO Shopify/BiteSpeed/Klaviyo/WooCommerce integration claims.\n" +
-      "8. LinkedIn connection note MUST be <= 290 characters. Follow-up email: 65-110 words adding a fresh angle rather than repeating the first email verbatim.\n" +
-      "9. Return strict JSON with keys: cold_email_subject, cold_email_body, linkedin_connection_note, linkedin_followup, followup_email_subject, followup_email_body, evidence_index (0-based into facts), capability_used (string).",
+      `7. SIGN-OFF RULE (CRITICAL): ${NO_SIGNATURE_PROMPT_RULE}\n` +
+      "8. STRICT BANS: NO 'I hope this email finds you well', NO 'game-changer'/'revolutionize'/'synergy', NO LinkedIn-style connection pitches disguised as emails, NO unsupported ROI guarantees or fake % revenue claims, NO Shopify/BiteSpeed/Klaviyo/WooCommerce integration claims. Never include raw reference labels like '(source 0)'.\n" +
+      "9. Match tone cleanly to the prospect's market (crisp international business English for non-India prospects). Vary sentence openings and structure so emails never sound identical.\n" +
+      "10. LinkedIn connection note MUST be <= 290 characters. Follow-up email: 60-100 words adding a fresh angle rather than repeating the first email verbatim.\n" +
+      "11. Return strict JSON with keys: cold_email_subject, cold_email_body, linkedin_connection_note, linkedin_followup, followup_email_subject, followup_email_body, evidence_index (0-based into facts), capability_used (string).",
     userPayload: {
       seller: {
         name: input.senderBusiness.name,
@@ -362,13 +368,19 @@ export async function generatePersonalizedOutreach(input: {
         ok: true,
         value: {
           cold_email_subject: compactText(String(raw.cold_email_subject), 160),
-          cold_email_body: String(raw.cold_email_body).trim().slice(0, 3500),
+          cold_email_body: stripTrailingEmailSignOff(
+            String(raw.cold_email_body).trim().slice(0, 3500),
+            input.senderBusiness.name,
+          ),
           linkedin_connection_note: clampLinkedInConnectionNote(
             String(raw.linkedin_connection_note),
           ),
           linkedin_followup: String(raw.linkedin_followup).trim().slice(0, 1800),
           followup_email_subject: compactText(String(raw.followup_email_subject), 160),
-          followup_email_body: String(raw.followup_email_body).trim().slice(0, 2200),
+          followup_email_body: stripTrailingEmailSignOff(
+            String(raw.followup_email_body).trim().slice(0, 2200),
+            input.senderBusiness.name,
+          ),
           evidence_index: evIdx,
           capability_used:
             typeof raw.capability_used === "string" && raw.capability_used.trim()

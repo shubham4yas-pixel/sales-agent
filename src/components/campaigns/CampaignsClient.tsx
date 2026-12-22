@@ -529,7 +529,13 @@ export function CampaignsClient({
                     <span>{isActive ? "Active Context" : "Set Active"}</span>
                   </button>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href={`/outreach?campaign=${encodeURIComponent(campaign.id)}`}
+                      className="sa-btn-primary inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-semibold text-white"
+                    >
+                      <span>Outreach</span>
+                    </Link>
                     <Link
                       href={`/pipeline?campaign=${encodeURIComponent(campaign.id)}`}
                       className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
@@ -540,7 +546,7 @@ export function CampaignsClient({
                       href={`/campaigns/${campaign.id}`}
                       className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
                     >
-                      <span>Open Campaign</span>
+                      <span>Details</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Link>
                   </div>

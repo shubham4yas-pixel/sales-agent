@@ -134,6 +134,12 @@ export function CampaignDetailClient({
               <span>All Campaigns</span>
             </Link>
             <Link
+              href={`/outreach?campaign=${encodeURIComponent(campaign.id)}`}
+              className="sa-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white"
+            >
+              <span>Open Outreach Workspace</span>
+            </Link>
+            <Link
               href={`/pipeline?campaign=${encodeURIComponent(campaign.id)}`}
               className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300"
             >
