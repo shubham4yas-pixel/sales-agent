@@ -4,6 +4,11 @@ import { revalidatePath } from "next/cache";
 import { verifySalesAgentAdminAccess } from "@/lib/auth/admin";
 import { UUID_REGEX } from "@/lib/discovery/types";
 import { normalizeEditableEmailBody, parseEmailAddressList } from "@/lib/outreach/email-format";
+import {
+  MAX_EMAIL_HTML_LENGTH,
+  emailHtmlToPlainText,
+  sanitizeEmailHtml,
+} from "@/lib/outreach/rich-text";
 import { suppressContact } from "@/lib/outreach/suppression";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { JsonValue } from "@/types/database";
@@ -133,6 +138,7 @@ export async function saveDraftEditsAction(input: {
   draftId: string;
   subject: string;
   body: string;
+  bodyHtml?: string | null;
   recipientEmail?: string | null;
   cc?: string | null;
   bcc?: string | null;
@@ -147,7 +153,20 @@ export async function saveDraftEditsAction(input: {
     return { ok: false, message: "Invalid draft identifiers." };
   }
 
-  const cleanBody = normalizeEditableEmailBody(input.body);
+  const sanitizedHtml =
+    typeof input.bodyHtml === "string" && input.bodyHtml.trim()
+      ? sanitizeEmailHtml(input.bodyHtml)
+      : null;
+  if (sanitizedHtml && sanitizedHtml.length > MAX_EMAIL_HTML_LENGTH) {
+    return {
+      ok: false,
+      message: `Formatted email HTML exceeds the ${MAX_EMAIL_HTML_LENGTH.toLocaleString()}-character limit.`,
+    };
+  }
+
+  const cleanBody = normalizeEditableEmailBody(
+    input.body?.trim() ? input.body : sanitizedHtml ? emailHtmlToPlainText(sanitizedHtml) : "",
+  );
   const cleanSubject = input.subject.replace(/[\r\n\0]+/g, " ").trim().slice(0, 200);
   if (!cleanBody || cleanBody.length > 6000) {
     return { ok: false, message: "Email body must be between 1 and 6,000 characters." };
@@ -227,6 +246,7 @@ export async function saveDraftEditsAction(input: {
             original_body: existing.body,
           }
         : {}),
+      ...(sanitizedHtml ? { body_html: sanitizedHtml } : {}),
       recipient_override: parsedTo.emails[0] ?? null,
       cc: parsedCc.emails,
       bcc: parsedBcc.emails,

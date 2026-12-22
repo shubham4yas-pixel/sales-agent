@@ -6,8 +6,9 @@ import type { Database, JsonValue } from "@/types/database";
 import { sendEmailViaResend } from "./email-provider";
 import { escapeHtml, getGmailSendAsSignature, sendGmailMessage } from "./gmail/client";
 import { getSafeGmailConnectionStatus, getValidGmailAccessToken } from "./gmail/store";
+import { sanitizeEmailHtml } from "./rich-text";
 import { isContactSuppressed } from "./suppression";
-import { buildTrackedHtmlEmailBody } from "./tracking";
+import { buildTrackedFromSanitizedHtml, buildTrackedHtmlEmailBody } from "./tracking";
 import { buildUnsubscribeUrl } from "./unsubscribe";
 import { evaluateWhatsAppSendCompliance } from "./whatsapp";
 
@@ -54,6 +55,7 @@ export async function dispatchApprovedDraft(input: {
   recipientEmailOverride?: string | null;
   cc?: string[];
   bcc?: string[];
+  htmlBody?: string | null;
   followUpDays?: number;
   emailSenderFn?: typeof sendEmailViaResend;
   gmailSenderFn?: typeof sendGmailMessage;
@@ -236,17 +238,50 @@ export async function dispatchApprovedDraft(input: {
 
     trackingId = crypto.randomUUID();
     const sentAtUnix = Math.floor(Date.parse(nowIso) / 1000);
-    const tracked = buildTrackedHtmlEmailBody({
-      plainBody: draft.body,
-      context: {
-        trackingId,
-        businessId: input.businessId,
-        campaignId: input.campaignId,
-        prospectId: input.prospectId,
-        draftId: draft.id,
-        sentAtUnix,
-      },
-    });
+
+    let resolvedRichHtml: string | null =
+      typeof input.htmlBody === "string" && input.htmlBody.trim()
+        ? sanitizeEmailHtml(input.htmlBody)
+        : null;
+    if (!resolvedRichHtml) {
+      const { data: savedEdits } = await supabase
+        .from("sales_activities")
+        .select("metadata, occurred_at")
+        .eq("business_id", input.businessId)
+        .eq("draft_id", draft.id)
+        .eq("activity_type", "draft_edited")
+        .order("occurred_at", { ascending: false })
+        .limit(10);
+      for (const row of savedEdits ?? []) {
+        const meta =
+          row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+            ? (row.metadata as Record<string, unknown>)
+            : null;
+        if (meta && typeof meta.body_html === "string" && meta.body_html.trim()) {
+          resolvedRichHtml = sanitizeEmailHtml(meta.body_html);
+          break;
+        }
+      }
+    }
+
+    const trackingContext = {
+      trackingId,
+      businessId: input.businessId,
+      campaignId: input.campaignId,
+      prospectId: input.prospectId,
+      draftId: draft.id,
+      sentAtUnix,
+    };
+    const tracked = resolvedRichHtml
+      ? buildTrackedFromSanitizedHtml({
+          sanitizedHtml: resolvedRichHtml,
+          context: trackingContext,
+        })
+      : buildTrackedHtmlEmailBody({
+          plainBody: draft.body,
+          context: trackingContext,
+        });
+    const hasCustomHtml = Boolean(resolvedRichHtml && tracked.htmlBody.trim());
     trackingEnabled = tracked.trackingEnabled;
     linksTrackedCount = tracked.linksTracked;
 
@@ -314,7 +349,7 @@ export async function dispatchApprovedDraft(input: {
         bcc: input.bcc,
         subject,
         text: draft.body,
-        htmlBody: tracked.trackingEnabled ? tracked.htmlBody : null,
+        htmlBody: hasCustomHtml || tracked.trackingEnabled ? tracked.htmlBody : null,
         plainSignature,
         htmlSignature,
         replyTo: tokenRes.gmailAddress,
@@ -344,7 +379,7 @@ export async function dispatchApprovedDraft(input: {
       providerName = "gmail";
     } else {
       const resendHtmlParts: string[] = [];
-      if (tracked.trackingEnabled) {
+      if (hasCustomHtml || tracked.trackingEnabled) {
         resendHtmlParts.push(tracked.htmlBody);
         if (unsubscribeUrl) {
           const safeUnsub = escapeHtml(unsubscribeUrl);
@@ -353,7 +388,7 @@ export async function dispatchApprovedDraft(input: {
               `<p style="font-size:12px;color:#6b7280;margin:0;">To opt out of future emails: <a href="${safeUnsub}">${safeUnsub}</a></p>`,
           );
         }
-        if (tracked.pixelUrl) {
+        if (tracked.trackingEnabled && tracked.pixelUrl) {
           resendHtmlParts.push(
             `<img src="${escapeHtml(tracked.pixelUrl)}" alt="" width="1" height="1" style="display:block;width:1px;height:1px;border:0;opacity:0;margin:0;padding:0;" />`,
           );

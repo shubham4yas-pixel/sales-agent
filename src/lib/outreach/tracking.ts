@@ -13,6 +13,7 @@ import type { Database, JsonValue } from "@/types/database";
 import { escapeHtml } from "./gmail/client";
 import type { GmailApiMessage } from "./gmail/client";
 import { getGmailHeader, extractEmailAddress, extractPlainTextFromGmailPayload } from "./gmail/client";
+import { prepareEmailHtmlForDelivery } from "./rich-text";
 import { isContactSuppressed } from "./suppression";
 
 /** Exact valid 43-byte 1x1 transparent GIF buffer */
@@ -454,6 +455,52 @@ export function buildTrackedHtmlEmailBody(input: {
     htmlBody: paragraphs.join("\n"),
     pixelUrl,
     linksTracked,
+    trackingEnabled: Boolean(pixelUrl),
+  };
+}
+
+/**
+ * Prepares sanitized rich-text email HTML (from the inline editor) for delivery:
+ * - Defense-in-depth re-sanitization via `prepareEmailHtmlForDelivery`
+ * - Gmail/Outlook-compatible inline margins, list padding, and link styles
+ * - Signed click-tracking redirects on external `http(s)` anchors ONLY
+ *   (never wraps `mailto:`, `/api/unsubscribe`, or `/api/track/` links)
+ * - Always returns the formatted `htmlBody` even when tracking is disabled so
+ *   bold/italic/underline/lists/links/alignment are faithfully delivered.
+ */
+export function buildTrackedFromSanitizedHtml(input: {
+  sanitizedHtml: string;
+  context: EmailTrackingContext;
+  originOverride?: string | null;
+  secretOverride?: string | null;
+}): {
+  htmlBody: string;
+  pixelUrl: string | null;
+  linksTracked: number;
+  trackingEnabled: boolean;
+} {
+  const pixelUrl = buildOpenTrackingUrl(input.context, {
+    originOverride: input.originOverride,
+    secretOverride: input.secretOverride,
+  });
+
+  const prepared = prepareEmailHtmlForDelivery(input.sanitizedHtml, {
+    rewriteHref: pixelUrl
+      ? (safeHref) => {
+          if (/^mailto:/i.test(safeHref)) return null;
+          if (!validateSafeTrackingRedirectUrl(safeHref)) return null;
+          return buildClickTrackingUrl(input.context, safeHref, {
+            originOverride: input.originOverride,
+            secretOverride: input.secretOverride,
+          });
+        }
+      : undefined,
+  });
+
+  return {
+    htmlBody: prepared.htmlBody,
+    pixelUrl,
+    linksTracked: prepared.linksTracked,
     trackingEnabled: Boolean(pixelUrl),
   };
 }

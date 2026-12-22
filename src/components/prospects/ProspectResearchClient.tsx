@@ -45,6 +45,8 @@ function asStrings(value: JsonValue | undefined): string[] {
 export interface DraftComposerMeta {
   originalSubject: string | null;
   originalBody: string | null;
+  originalBodyHtml: string | null;
+  bodyHtml: string | null;
   recipientOverride: string | null;
   cc: string[];
   bcc: string[];
@@ -372,7 +374,7 @@ export function ProspectResearchClient({
               const meta = draftMetaById?.[draft.id];
               return (
                 <EmailComposer
-                  key={`${draft.id}-${draft.status}-${draft.body.length}`}
+                  key={`${draft.id}-${draft.status}-${draft.body.length}-${meta?.bodyHtml?.length ?? 0}`}
                   draft={{
                     id: draft.id,
                     businessId: scope.businessId,
@@ -383,6 +385,7 @@ export function ProspectResearchClient({
                     approach: draft.approach,
                     subject: draft.subject,
                     body: draft.body,
+                    bodyHtml: meta?.bodyHtml ?? null,
                     status: draft.status,
                     verifiedDetailReferenced: draft.verified_detail_referenced,
                     recipientEmail: meta?.recipientOverride ?? primaryEmail,
@@ -394,6 +397,7 @@ export function ProspectResearchClient({
                     savedBcc: meta?.bcc ?? [],
                     originalSubject: meta?.originalSubject ?? null,
                     originalBody: meta?.originalBody ?? null,
+                    originalBodyHtml: meta?.originalBodyHtml ?? null,
                     profileUrl: primaryContact?.public_profile_url ?? null,
                     suppressed,
                     tracking: trackingByDraft?.[draft.id] ?? null,

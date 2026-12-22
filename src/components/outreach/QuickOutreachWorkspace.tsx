@@ -36,6 +36,7 @@ export interface WorkspaceDraftItem {
   approach: string;
   subject: string | null;
   body: string;
+  body_html: string | null;
   status: string;
   verified_detail_referenced: string | null;
   created_at: string;
@@ -44,6 +45,7 @@ export interface WorkspaceDraftItem {
   saved_bcc: string[];
   original_subject: string | null;
   original_body: string | null;
+  original_body_html: string | null;
   tracking: EmailTrackingSummary | null;
 }
 
@@ -760,7 +762,7 @@ export function QuickOutreachWorkspace({
               {/* Inline Gmail-Style Email Composer */}
               {activeDraft ? (
                 <EmailComposer
-                  key={`${activeDraft.id}-${activeDraft.status}-${activeDraft.body.length}`}
+                  key={`${activeDraft.id}-${activeDraft.status}-${activeDraft.body.length}-${activeDraft.body_html?.length ?? 0}`}
                   draft={{
                     id: activeDraft.id,
                     businessId,
@@ -771,6 +773,7 @@ export function QuickOutreachWorkspace({
                     approach: activeDraft.approach,
                     subject: activeDraft.subject,
                     body: activeDraft.body,
+                    bodyHtml: activeDraft.body_html,
                     status: activeDraft.status,
                     verifiedDetailReferenced: activeDraft.verified_detail_referenced,
                     recipientEmail: activeDraft.recipient_override ?? activeProspect.contact_email,
@@ -779,6 +782,7 @@ export function QuickOutreachWorkspace({
                     savedBcc: activeDraft.saved_bcc,
                     originalSubject: activeDraft.original_subject,
                     originalBody: activeDraft.original_body,
+                    originalBodyHtml: activeDraft.original_body_html,
                     profileUrl: activeProspect.contact_profile_url,
                     suppressed: activeProspect.suppressed,
                     tracking: activeDraft.tracking,

@@ -158,18 +158,20 @@ async function OutreachContent({
     gmailThreads,
   });
 
-  // Extract preserved original AI snapshots & latest saved recipient/CC/BCC per draft
+  // Extract preserved original AI snapshots & latest saved HTML / recipient / CC / BCC per draft
   const draftMetaById = new Map<
     string,
     {
       originalSubject: string | null;
       originalBody: string | null;
+      originalBodyHtml: string | null;
+      bodyHtml: string | null;
       recipientOverride: string | null;
       cc: string[];
       bcc: string[];
     }
   >();
-  // Iterate oldest -> newest so first `original_*` wins and latest `cc`/`bcc`/`recipient_override` wins
+  // Iterate oldest -> newest so first `original_*` wins and latest `body_html`/`cc`/`bcc`/`recipient_override` wins
   const chronologicalActs = [...activities].sort(
     (a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at),
   );
@@ -179,6 +181,8 @@ async function OutreachContent({
     const cur = draftMetaById.get(act.draft_id) ?? {
       originalSubject: null,
       originalBody: null,
+      originalBodyHtml: null,
+      bodyHtml: null,
       recipientOverride: null,
       cc: [],
       bcc: [],
@@ -186,6 +190,10 @@ async function OutreachContent({
     if (!cur.originalBody && typeof m.original_body === "string") {
       cur.originalBody = m.original_body;
       cur.originalSubject = typeof m.original_subject === "string" ? m.original_subject : null;
+      cur.originalBodyHtml = typeof m.original_body_html === "string" ? m.original_body_html : null;
+    }
+    if (typeof m.body_html === "string" && m.body_html.trim()) {
+      cur.bodyHtml = m.body_html;
     }
     if (typeof m.recipient_override === "string" && m.recipient_override.trim()) {
       cur.recipientOverride = m.recipient_override.trim();
@@ -252,6 +260,7 @@ async function OutreachContent({
         approach: d.approach,
         subject: d.subject,
         body: d.body,
+        body_html: dmMeta?.bodyHtml ?? null,
         status: d.status,
         verified_detail_referenced: d.verified_detail_referenced,
         created_at: d.created_at,
@@ -260,6 +269,7 @@ async function OutreachContent({
         saved_bcc: dmMeta?.bcc ?? [],
         original_subject: dmMeta?.originalSubject ?? null,
         original_body: dmMeta?.originalBody ?? null,
+        original_body_html: dmMeta?.originalBodyHtml ?? null,
         tracking: trackingByDraft[d.id] ?? null,
       };
     });

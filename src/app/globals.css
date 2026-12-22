@@ -80,3 +80,63 @@ body {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+/* Rich-text email editor (Tiptap / ProseMirror) — restore list markers & email spacing */
+.sa-rte-content {
+  min-height: 11rem;
+  outline: none;
+  color: var(--sa-ink);
+  font-size: 0.875rem;
+  line-height: 1.625;
+  overflow-wrap: anywhere;
+}
+
+.sa-rte-content p {
+  margin: 0 0 0.75rem 0;
+}
+
+.sa-rte-content p:last-child {
+  margin-bottom: 0;
+}
+
+.sa-rte-content ul {
+  list-style-type: disc;
+  margin: 0 0 0.75rem 0;
+  padding-left: 1.5rem;
+}
+
+.sa-rte-content ol {
+  list-style-type: decimal;
+  margin: 0 0 0.75rem 0;
+  padding-left: 1.5rem;
+}
+
+.sa-rte-content li {
+  margin: 0 0 0.25rem 0;
+}
+
+.sa-rte-content li > p {
+  margin: 0;
+}
+
+.sa-rte-content a {
+  color: var(--sa-accent);
+  text-decoration: underline;
+  cursor: text;
+}
+
+.sa-rte-content u {
+  text-decoration: underline;
+}
+
+.sa-rte-content s {
+  text-decoration: line-through;
+}
+
+.sa-rte-content p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: var(--sa-muted);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}

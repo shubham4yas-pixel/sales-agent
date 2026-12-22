@@ -4,6 +4,11 @@ import { verifySalesAgentAdminAccess } from "@/lib/auth/admin";
 import { UUID_REGEX } from "@/lib/discovery/types";
 import { normalizeEditableEmailBody, parseEmailAddressList } from "@/lib/outreach/email-format";
 import { dispatchApprovedDraft } from "@/lib/outreach/executor";
+import {
+  MAX_EMAIL_HTML_LENGTH,
+  emailHtmlToPlainText,
+  sanitizeEmailHtml,
+} from "@/lib/outreach/rich-text";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { JsonValue } from "@/types/database";
@@ -75,7 +80,19 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const sanitizedHtmlBody =
+    typeof body.htmlBody === "string" && body.htmlBody.trim()
+      ? sanitizeEmailHtml(body.htmlBody)
+      : null;
+  if (sanitizedHtmlBody && sanitizedHtmlBody.length > MAX_EMAIL_HTML_LENGTH) {
+    return NextResponse.json(
+      { ok: false, message: `Formatted email HTML exceeds ${MAX_EMAIL_HTML_LENGTH.toLocaleString()} characters.` },
+      { status: 400, headers: NO_STORE },
+    );
+  }
+
   const supabase = await createServerSupabaseClient();
+  let resolvedHtmlBody: string | null = sanitizedHtmlBody;
 
   // Single-step human approval + inline edit persistence when operator clicks Send Email
   if (approveAndSend) {
@@ -101,13 +118,44 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const { data: priorEdits } = await supabase
+      .from("sales_activities")
+      .select("id, metadata, occurred_at")
+      .eq("business_id", businessId)
+      .eq("draft_id", existingDraft.id)
+      .eq("activity_type", "draft_edited")
+      .order("occurred_at", { ascending: false })
+      .limit(10);
+
+    const priorEdit = (priorEdits ?? [])[0] ?? null;
+    let latestSavedHtml: string | null = null;
+    for (const row of priorEdits ?? []) {
+      const m =
+        row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+          ? (row.metadata as Record<string, unknown>)
+          : null;
+      if (m && typeof m.body_html === "string" && m.body_html.trim()) {
+        latestSavedHtml = sanitizeEmailHtml(m.body_html);
+        break;
+      }
+    }
+    if (!resolvedHtmlBody && latestSavedHtml) {
+      resolvedHtmlBody = latestSavedHtml;
+    }
+
     const editedSubject =
       typeof body.subject === "string"
         ? body.subject.replace(/[\r\n\0]+/g, " ").trim().slice(0, 200)
         : existingDraft.subject ?? "";
     const editedBody =
       typeof body.body === "string"
-        ? normalizeEditableEmailBody(body.body)
+        ? normalizeEditableEmailBody(
+            body.body.trim()
+              ? body.body
+              : resolvedHtmlBody
+                ? emailHtmlToPlainText(resolvedHtmlBody)
+                : "",
+          )
         : existingDraft.body;
 
     if (!editedBody || editedBody.length > 6000) {
@@ -119,18 +167,10 @@ export async function POST(request: NextRequest) {
 
     const contentChanged =
       editedBody !== existingDraft.body ||
-      (editedSubject || null) !== (existingDraft.subject ?? null);
+      (editedSubject || null) !== (existingDraft.subject ?? null) ||
+      (Boolean(resolvedHtmlBody) && resolvedHtmlBody !== latestSavedHtml);
 
     if (contentChanged) {
-      const { data: priorEdit } = await supabase
-        .from("sales_activities")
-        .select("id")
-        .eq("business_id", businessId)
-        .eq("draft_id", existingDraft.id)
-        .eq("activity_type", "draft_edited")
-        .limit(1)
-        .maybeSingle();
-
       await supabase.from("sales_activities").insert({
         business_id: businessId,
         campaign_id: campaignId,
@@ -147,6 +187,7 @@ export async function POST(request: NextRequest) {
                 original_body: existingDraft.body,
               }
             : {}),
+          ...(resolvedHtmlBody ? { body_html: resolvedHtmlBody } : {}),
           recipient_override: parsedTo.emails[0] ?? null,
           cc: parsedCc.emails,
           bcc: parsedBcc.emails,
@@ -196,6 +237,7 @@ export async function POST(request: NextRequest) {
     recipientEmailOverride: parsedTo.emails[0] ?? null,
     cc: parsedCc.emails,
     bcc: parsedBcc.emails,
+    htmlBody: resolvedHtmlBody,
   });
 
   if (result.ok) {

@@ -83,12 +83,14 @@ export default async function ProspectResearchPage({
     gmailThreads,
   });
 
-  // Extract preserved original AI snapshots & latest saved To/CC/BCC overrides
+  // Extract preserved original AI snapshots & latest saved HTML / To / CC / BCC overrides
   const draftMetaById: Record<
     string,
     {
       originalSubject: string | null;
       originalBody: string | null;
+      originalBodyHtml: string | null;
+      bodyHtml: string | null;
       recipientOverride: string | null;
       cc: string[];
       bcc: string[];
@@ -106,6 +108,8 @@ export default async function ProspectResearchPage({
     const cur = draftMetaById[act.draft_id] ?? {
       originalSubject: null,
       originalBody: null,
+      originalBodyHtml: null,
+      bodyHtml: null,
       recipientOverride: null,
       cc: [],
       bcc: [],
@@ -113,6 +117,10 @@ export default async function ProspectResearchPage({
     if (!cur.originalBody && typeof m.original_body === "string") {
       cur.originalBody = m.original_body;
       cur.originalSubject = typeof m.original_subject === "string" ? m.original_subject : null;
+      cur.originalBodyHtml = typeof m.original_body_html === "string" ? m.original_body_html : null;
+    }
+    if (typeof m.body_html === "string" && m.body_html.trim()) {
+      cur.bodyHtml = m.body_html;
     }
     if (typeof m.recipient_override === "string" && m.recipient_override.trim()) {
       cur.recipientOverride = m.recipient_override.trim();

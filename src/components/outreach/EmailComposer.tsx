@@ -24,7 +24,13 @@ import {
   hasTrailingEmailSignOff,
   stripTrailingEmailSignOff,
 } from "@/lib/outreach/email-format";
+import {
+  plainTextToEmailHtml,
+  sanitizeEmailHtml,
+  stripTrailingSignOffFromHtml,
+} from "@/lib/outreach/rich-text";
 import type { EmailTrackingSummary } from "@/lib/outreach/tracking-summary";
+import { RichTextEmailEditor } from "./RichTextEmailEditor";
 
 export interface ComposerDraftInput {
   id: string;
@@ -36,6 +42,7 @@ export interface ComposerDraftInput {
   approach: string;
   subject: string | null;
   body: string;
+  bodyHtml?: string | null;
   status: string;
   verifiedDetailReferenced?: string | null;
   recipientEmail: string | null;
@@ -44,6 +51,7 @@ export interface ComposerDraftInput {
   savedBcc?: string[];
   originalSubject?: string | null;
   originalBody?: string | null;
+  originalBodyHtml?: string | null;
   profileUrl?: string | null;
   suppressed?: boolean;
   tracking?: EmailTrackingSummary | null;
@@ -81,8 +89,14 @@ export function EmailComposer({
   const [bcc, setBcc] = useState((draft.savedBcc ?? []).join(", "));
   const [showCc, setShowCc] = useState((draft.savedCc ?? []).length > 0);
   const [showBcc, setShowBcc] = useState((draft.savedBcc ?? []).length > 0);
+  const initialBodyHtml = isEmail
+    ? sanitizeEmailHtml(draft.bodyHtml?.trim() ? draft.bodyHtml : plainTextToEmailHtml(draft.body))
+    : "";
+
   const [subject, setSubject] = useState(draft.subject ?? "");
   const [body, setBody] = useState(draft.body);
+  const [bodyHtml, setBodyHtml] = useState(initialBodyHtml);
+  const [editorResetSeq, setEditorResetSeq] = useState(0);
   const [emailProvider, setEmailProvider] = useState<"gmail" | "resend">(defaultEmailProvider);
 
   const [savedSnapshot, setSavedSnapshot] = useState({
@@ -91,14 +105,26 @@ export function EmailComposer({
     bcc: (draft.savedBcc ?? []).join(", "),
     subject: draft.subject ?? "",
     body: draft.body,
+    bodyHtml: initialBodyHtml,
   });
 
   const [originalSnapshot, setOriginalSnapshot] = useState<{
     subject: string;
     body: string;
+    bodyHtml: string;
   } | null>(
     draft.originalBody
-      ? { subject: draft.originalSubject ?? draft.subject ?? "", body: draft.originalBody }
+      ? {
+          subject: draft.originalSubject ?? draft.subject ?? "",
+          body: draft.originalBody,
+          bodyHtml: isEmail
+            ? sanitizeEmailHtml(
+                draft.originalBodyHtml?.trim()
+                  ? draft.originalBodyHtml
+                  : plainTextToEmailHtml(draft.originalBody),
+              )
+            : "",
+        }
       : null,
   );
   const [viewMode, setViewMode] = useState<"edited" | "original">("edited");
@@ -117,9 +143,10 @@ export function EmailComposer({
       cc !== savedSnapshot.cc ||
       bcc !== savedSnapshot.bcc ||
       subject !== savedSnapshot.subject ||
-      body !== savedSnapshot.body
+      body !== savedSnapshot.body ||
+      (isEmail && bodyHtml !== savedSnapshot.bodyHtml)
     );
-  }, [to, cc, bcc, subject, body, savedSnapshot]);
+  }, [to, cc, bcc, subject, body, bodyHtml, isEmail, savedSnapshot]);
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -154,6 +181,7 @@ export function EmailComposer({
       setOriginalSnapshot({
         subject: savedSnapshot.subject,
         body: savedSnapshot.body,
+        bodyHtml: savedSnapshot.bodyHtml,
       });
     }
   }
@@ -170,12 +198,13 @@ export function EmailComposer({
         draftId: draft.id,
         subject,
         body,
+        bodyHtml: isEmail ? bodyHtml : null,
         recipientEmail: to.trim() || null,
         cc: cc.trim() || null,
         bcc: bcc.trim() || null,
       });
       if (res.ok) {
-        setSavedSnapshot({ to, cc, bcc, subject, body });
+        setSavedSnapshot({ to, cc, bcc, subject, body, bodyHtml });
         if (res.status) setLocalStatus(res.status);
         setFeedback({ type: "ok", text: "Draft saved." });
         router.refresh();
@@ -221,6 +250,7 @@ export function EmailComposer({
             bcc: bcc.trim() || null,
             subject: isEmail ? subject : undefined,
             body,
+            htmlBody: isEmail ? bodyHtml : null,
           }),
         });
         const json = (await res.json()) as {
@@ -230,7 +260,7 @@ export function EmailComposer({
           gmailThreadId?: string | null;
         };
         if (json.ok) {
-          setSavedSnapshot({ to, cc, bcc, subject, body });
+          setSavedSnapshot({ to, cc, bcc, subject, body, bodyHtml });
           setLocalStatus("copied");
           const msg = json.message ?? "Email sent.";
           setSentResultMessage(msg);
@@ -274,17 +304,38 @@ export function EmailComposer({
   }
 
   async function handleCopy() {
-    const content = isEmail && subject.trim() ? `${subject}\n\n${body}` : body;
+    const plainContent = isEmail && subject.trim() ? `${subject}\n\n${body}` : body;
     try {
-      await navigator.clipboard.writeText(content);
+      if (
+        isEmail &&
+        bodyHtml.trim() &&
+        typeof ClipboardItem !== "undefined" &&
+        navigator.clipboard?.write
+      ) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([sanitizeEmailHtml(bodyHtml)], { type: "text/html" }),
+            "text/plain": new Blob([plainContent], { type: "text/plain" }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(plainContent);
+      }
       setFeedback({ type: "ok", text: "Copied to clipboard." });
     } catch {
-      setFeedback({ type: "error", text: "Clipboard unavailable in this browser." });
+      try {
+        await navigator.clipboard.writeText(plainContent);
+        setFeedback({ type: "ok", text: "Copied to clipboard." });
+      } catch {
+        setFeedback({ type: "error", text: "Clipboard unavailable in this browser." });
+      }
     }
   }
 
   const displayedSubject = viewMode === "original" && originalSnapshot ? originalSnapshot.subject : subject;
   const displayedBody = viewMode === "original" && originalSnapshot ? originalSnapshot.body : body;
+  const displayedBodyHtml =
+    viewMode === "original" && originalSnapshot ? originalSnapshot.bodyHtml : bodyHtml;
   const disabledEdit = isPending || localStatus === "copied" || viewMode === "original";
 
   return (
@@ -486,7 +537,13 @@ export function EmailComposer({
           </span>
           <button
             type="button"
-            onClick={() => setBody((prev) => stripTrailingEmailSignOff(prev, senderBusinessName))}
+            onClick={() => {
+              setBody((prev) => stripTrailingEmailSignOff(prev, senderBusinessName));
+              if (isEmail) {
+                setBodyHtml((prev) => stripTrailingSignOffFromHtml(prev, senderBusinessName));
+                setEditorResetSeq((n) => n + 1);
+              }
+            }}
             className="rounded-md bg-amber-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-amber-700"
           >
             Remove sign-off
@@ -504,6 +561,10 @@ export function EmailComposer({
             onClick={() => {
               setSubject(originalSnapshot.subject);
               setBody(originalSnapshot.body);
+              if (isEmail) {
+                setBodyHtml(originalSnapshot.bodyHtml);
+                setEditorResetSeq((n) => n + 1);
+              }
               setViewMode("edited");
             }}
             className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline disabled:opacity-50 dark:text-indigo-400"
@@ -514,18 +575,32 @@ export function EmailComposer({
         </div>
       ) : null}
 
-      {/* Spacious Email Body Editor */}
+      {/* Spacious Email Body Editor (Rich Text for Email, Plain Textarea for LinkedIn/WhatsApp) */}
       <div className="px-4 py-3">
-        <textarea
-          aria-label="Email body"
-          rows={isEmail ? 10 : 5}
-          maxLength={6000}
-          disabled={disabledEdit}
-          value={displayedBody}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder="Write or refine your message…"
-          className="min-h-44 w-full resize-y bg-transparent font-sans text-sm leading-relaxed text-[var(--sa-ink)] outline-none placeholder:text-[var(--sa-muted)] disabled:opacity-75"
-        />
+        {isEmail ? (
+          <RichTextEmailEditor
+            key={`${draft.id}-${viewMode}-${editorResetSeq}`}
+            initialHtml={displayedBodyHtml}
+            readOnly={disabledEdit}
+            ariaLabel="Email body"
+            placeholder="Write or refine your message…"
+            onChange={({ html, text }) => {
+              setBodyHtml(html);
+              setBody(text);
+            }}
+          />
+        ) : (
+          <textarea
+            aria-label="Message body"
+            rows={5}
+            maxLength={6000}
+            disabled={disabledEdit}
+            value={displayedBody}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="Write or refine your message…"
+            className="min-h-44 w-full resize-y bg-transparent font-sans text-sm leading-relaxed text-[var(--sa-ink)] outline-none placeholder:text-[var(--sa-muted)] disabled:opacity-75"
+          />
+        )}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-[var(--sa-border)] pt-2 text-[11px] text-[var(--sa-muted)]">
           <span>
             {isEmail
